@@ -287,6 +287,9 @@ func TestRunTotals(t *testing.T) {
 	p.end(a, false)
 	p.end(b, false)
 	run := p.Totals().ByRun["run"]
+	if most := p.Totals().MostInProgress; most != 2 {
+		t.Errorf("most in progress is %d, want 2", most)
+	}
 	if run.Arrivals != 2 || run.Accepted != 2 || run.TokensCharged != 500 || run.LargestRequest != 350 {
 		t.Errorf("got %+v", run)
 	}

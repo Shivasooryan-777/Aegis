@@ -1,0 +1,77 @@
+{
+  "name": "main",
+  "length_s": 120,
+  "stop_sending_s": 115,
+  "count_chat_before_s": 105,
+  "bad_report_from_s": 70,
+  "bad_report_to_s": 100,
+  "provider": {
+    "first-delay": "500ms",
+    "tokens-per-second": "100",
+    "full-speed": "7",
+    "tokens-per-minute": "120000",
+    "token-stock": "10000",
+    "requests-per-minute": "0",
+    "request-stock": "10",
+    "bytes-per-token": "4",
+    "bad-start": "1m10s",
+    "bad-length": "20s",
+    "bad-rate": "0.8",
+    "error-rate": "0",
+    "random-429-rate": "0",
+    "slow-rate": "0",
+    "slow-factor": "3",
+    "answer-min": "50",
+    "answer-max": "150",
+    "max-in-progress": "64",
+    "max-records": "10000",
+    "max-body-bytes": "2097152"
+  },
+  "retry": { "max_retries": 2, "first_wait_s": 0.5, "longest_wait_s": 8, "jitter": 0.25 },
+  "after_final_failure": {
+    "chat": "gives up",
+    "batch": "moves on to its next item",
+    "agent": "waits, then tries the same turn again",
+    "agent_told_not_to_retry": "ends its run"
+  },
+  "chat": {
+    "connections": 17,
+    "per_second": 2,
+    "input_tokens": [200, 400],
+    "output_tokens": [50, 150],
+    "max_tokens": 200,
+    "no_max_tokens_share": 0.2,
+    "leave_share": 0.1,
+    "leave_after_s": [0.3, 1.3]
+  },
+  "batch": {
+    "workers": 26,
+    "input_tokens": [720, 880],
+    "output_tokens": 400,
+    "leave_share": 0.05,
+    "leave_after_s": [0.5, 4],
+    "pause_after_failure_s": 0
+  },
+  "agents": [
+    {
+      "name": "agent-loop", "calls": "same", "at_once": 1, "max_turns": 60, "call_budget": 0,
+      "start_tokens": 300, "grow_tokens": 46, "output_tokens": [30, 80], "max_tokens": 100,
+      "pause_s": 1, "wait_after_failure_s": 2
+    },
+    {
+      "name": "agent-over-budget", "calls": "different", "at_once": 4, "max_turns": 60, "call_budget": 30,
+      "start_tokens": 300, "grow_tokens": 0, "output_tokens": [30, 80], "max_tokens": 100,
+      "pause_s": 1, "wait_after_failure_s": 2
+    },
+    {
+      "name": "agent-healthy-repeats", "calls": "four then new", "at_once": 1, "max_turns": 60, "call_budget": 0,
+      "start_tokens": 300, "grow_tokens": 46, "output_tokens": [30, 80], "max_tokens": 100,
+      "pause_s": 3.15, "wait_after_failure_s": 2
+    },
+    {
+      "name": "agent-healthy-varies", "calls": "different", "at_once": 1, "max_turns": 60, "call_budget": 0,
+      "start_tokens": 300, "grow_tokens": 46, "output_tokens": [30, 80], "max_tokens": 100,
+      "pause_s": 3.15, "wait_after_failure_s": 2
+    }
+  ]
+}

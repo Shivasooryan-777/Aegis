@@ -43,6 +43,9 @@ type Config struct {
 	MaxRecords    int
 	MaxBodyBytes  int64
 	TimeLimit     time.Duration
+
+	// Settings is every setting by its command-line name, for GET /mock/config.
+	Settings map[string]string
 }
 
 func parseConfig(args []string, output io.Writer) (Config, error) {
@@ -85,6 +88,8 @@ func parseConfig(args []string, output io.Writer) (Config, error) {
 	if f.NArg() > 0 {
 		return Config{}, fmt.Errorf("unexpected argument %q", f.Arg(0))
 	}
+	c.Settings = map[string]string{}
+	f.VisitAll(func(s *flag.Flag) { c.Settings[s.Name] = s.Value.String() })
 	return c, c.validate()
 }
 

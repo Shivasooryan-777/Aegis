@@ -232,3 +232,24 @@ func TestRunStopsAtTimeLimit(t *testing.T) {
 		t.Errorf("listened on %s", address)
 	}
 }
+
+func TestConfigIsShown(t *testing.T) {
+	cfg, err := parseConfig([]string{"-full-speed", "5"}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(newHandler(newProvider(cfg, hiresclock.Now, quiet()), cfg, quiet()))
+	defer srv.Close()
+	res, err := http.Get(srv.URL + "/mock/config")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	var got map[string]string
+	if err := json.NewDecoder(res.Body).Decode(&got); err != nil {
+		t.Fatal(err)
+	}
+	if got["full-speed"] != "5" || got["bad-start"] != "1m10s" || got["tokens-per-minute"] != "120000" {
+		t.Errorf("got %v", got)
+	}
+}

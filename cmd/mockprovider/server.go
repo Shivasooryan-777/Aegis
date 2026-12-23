@@ -35,6 +35,9 @@ func newHandler(p *Provider, cfg Config, log *slog.Logger) http.Handler {
 	s := &server{provider: p, cfg: cfg, log: log}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/chat/completions", s.chat)
+	mux.HandleFunc("GET /mock/config", func(w http.ResponseWriter, _ *http.Request) {
+		s.reply(w, http.StatusOK, cfg.Settings)
+	})
 	mux.HandleFunc("GET /mock/totals", func(w http.ResponseWriter, _ *http.Request) {
 		s.reply(w, http.StatusOK, p.Totals())
 	})

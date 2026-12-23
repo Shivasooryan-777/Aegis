@@ -28,6 +28,7 @@ type Provider struct {
 	seed       uint64
 	started    int64
 	inProgress int
+	mostAtOnce int
 	safetyStop int
 	pool       pool
 	tokens     tank
@@ -44,7 +45,7 @@ func newProvider(cfg Config, now func() int64, log *slog.Logger) *Provider {
 
 func (p *Provider) clear(seed uint64) {
 	now := p.now()
-	p.seed, p.started, p.safetyStop = seed, now, 0
+	p.seed, p.started, p.safetyStop, p.mostAtOnce = seed, now, 0, 0
 	p.pool = pool{fullSpeed: p.cfg.FullSpeed, last: now}
 	p.tokens = newTank(p.cfg.TokenStock, p.cfg.TokensPerMinute, now)
 	p.requests = newTank(p.cfg.RequestStock, p.cfg.RequestsPerMinute, now)
@@ -114,6 +115,7 @@ func (p *Provider) arrive(l Labels) (*attempt, *refusal) {
 		return nil, r
 	}
 	p.inProgress++
+	p.mostAtOnce = max(p.mostAtOnce, p.inProgress)
 	return a, nil
 }
 
@@ -310,6 +312,7 @@ type Totals struct {
 	StartedNanos     int64             `json:"started_ns"`
 	NowNanos         int64             `json:"now_ns"`
 	InProgress       int               `json:"in_progress"`
+	MostInProgress   int               `json:"most_in_progress"`
 	SafetyCapHits    int               `json:"safety_cap_hits"`
 	Unlabelled       int               `json:"unlabelled"`
 	RecordsKept      int               `json:"records_kept"`
@@ -335,7 +338,7 @@ func (p *Provider) Totals() Totals {
 	return Totals{
 		Valid: len(problems) == 0, Problems: problems, Complete: p.book.complete(),
 		Seed: p.seed, StartedNanos: p.started, NowNanos: now,
-		InProgress: p.inProgress, SafetyCapHits: p.safetyStop, Unlabelled: p.book.unlabelled,
+		InProgress: p.inProgress, MostInProgress: p.mostAtOnce, SafetyCapHits: p.safetyStop, Unlabelled: p.book.unlabelled,
 		RecordsKept: len(p.book.records), RecordsDropped: p.book.dropped,
 		TokenStock: p.tokens.stock, TokenStockMax: p.cfg.TokenStock,
 		TokensPerMinute: p.cfg.TokensPerMinute, TokensAtStart: p.cfg.TokenStock,

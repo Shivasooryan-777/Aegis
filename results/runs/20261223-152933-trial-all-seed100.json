@@ -1,0 +1,456 @@
+{
+ "purpose": "trial",
+ "traffic": "all",
+ "through": "nothing (sent straight to the provider)",
+ "seed": 100,
+ "started": "2026-12-23 15:29:23 UTC",
+ "valid": true,
+ "problems": [],
+ "scenario_sha256": "86dd5ab91258a3bc852a7021aaef92c00506010020677509cc839628633f6715",
+ "scenario": {
+  "name": "main",
+  "length_s": 10,
+  "stop_sending_s": 8,
+  "count_chat_before_s": 8,
+  "bad_report_from_s": 70,
+  "bad_report_to_s": 100,
+  "provider": {
+   "answer-max": "150",
+   "answer-min": "50",
+   "bad-length": "20s",
+   "bad-rate": "0.8",
+   "bad-start": "1m10s",
+   "bytes-per-token": "4",
+   "error-rate": "0",
+   "first-delay": "500ms",
+   "full-speed": "7",
+   "max-body-bytes": "2097152",
+   "max-in-progress": "64",
+   "max-records": "10000",
+   "random-429-rate": "0",
+   "request-stock": "10",
+   "requests-per-minute": "0",
+   "slow-factor": "3",
+   "slow-rate": "0",
+   "token-stock": "10000",
+   "tokens-per-minute": "120000",
+   "tokens-per-second": "100"
+  },
+  "retry": {
+   "max_retries": 2,
+   "first_wait_s": 0.5,
+   "longest_wait_s": 8,
+   "jitter": 0.25
+  },
+  "after_final_failure": {
+   "chat": "gives up",
+   "batch": "moves on to its next item",
+   "agent": "waits, then tries the same turn again",
+   "agent_told_not_to_retry": "ends its run"
+  },
+  "chat": {
+   "connections": 17,
+   "per_second": 2,
+   "input_tokens": [
+    200,
+    400
+   ],
+   "output_tokens": [
+    50,
+    150
+   ],
+   "max_tokens": 200,
+   "no_max_tokens_share": 0.2,
+   "leave_share": 0.1,
+   "leave_after_s": [
+    0.3,
+    1.3
+   ]
+  },
+  "batch": {
+   "workers": 26,
+   "input_tokens": [
+    720,
+    880
+   ],
+   "output_tokens": 400,
+   "leave_share": 0.05,
+   "leave_after_s": [
+    0.5,
+    4
+   ],
+   "pause_after_failure_s": 0
+  },
+  "agents": [
+   {
+    "name": "agent-loop",
+    "calls": "same",
+    "at_once": 1,
+    "max_turns": 60,
+    "call_budget": 0,
+    "start_tokens": 300,
+    "grow_tokens": 46,
+    "output_tokens": [
+     30,
+     80
+    ],
+    "max_tokens": 100,
+    "pause_s": 1,
+    "wait_after_failure_s": 2
+   },
+   {
+    "name": "agent-over-budget",
+    "calls": "different",
+    "at_once": 4,
+    "max_turns": 60,
+    "call_budget": 30,
+    "start_tokens": 300,
+    "grow_tokens": 0,
+    "output_tokens": [
+     30,
+     80
+    ],
+    "max_tokens": 100,
+    "pause_s": 1,
+    "wait_after_failure_s": 2
+   },
+   {
+    "name": "agent-healthy-repeats",
+    "calls": "four then new",
+    "at_once": 1,
+    "max_turns": 60,
+    "call_budget": 0,
+    "start_tokens": 300,
+    "grow_tokens": 46,
+    "output_tokens": [
+     30,
+     80
+    ],
+    "max_tokens": 100,
+    "pause_s": 3.15,
+    "wait_after_failure_s": 2
+   },
+   {
+    "name": "agent-healthy-varies",
+    "calls": "different",
+    "at_once": 1,
+    "max_turns": 60,
+    "call_budget": 0,
+    "start_tokens": 300,
+    "grow_tokens": 46,
+    "output_tokens": [
+     30,
+     80
+    ],
+    "max_tokens": 100,
+    "pause_s": 3.15,
+    "wait_after_failure_s": 2
+   }
+  ]
+ },
+ "provider_settings": {
+  "answer-max": "150",
+  "answer-min": "50",
+  "bad-length": "20s",
+  "bad-rate": "0.8",
+  "bad-start": "1m10s",
+  "bytes-per-token": "4",
+  "error-rate": "0",
+  "first-delay": "500ms",
+  "full-speed": "7",
+  "max-body-bytes": "2097152",
+  "max-in-progress": "64",
+  "max-records": "10000",
+  "random-429-rate": "0",
+  "request-stock": "10",
+  "requests-per-minute": "0",
+  "seed": "1",
+  "slow-factor": "3",
+  "slow-rate": "0",
+  "time-limit": "2m0s",
+  "token-stock": "10000",
+  "tokens-per-minute": "120000",
+  "tokens-per-second": "100"
+ },
+ "go": "go1.27.5",
+ "system": "windows/amd64",
+ "laptop": "Asus TUF A15",
+ "plugged_in": "yes",
+ "attempts": 255,
+ "attempts_sent": 255,
+ "attempts_counted_by_provider": 255,
+ "provider_outcomes": {
+  "cancelled": 18,
+  "finished": 23,
+  "rate_limited": 214
+ },
+ "refusal_reasons": {
+  "rate_limited": 214
+ },
+ "request_ends": {
+  "agent-healthy-repeats": {
+   "answered": 1,
+   "refused": 1
+  },
+  "agent-healthy-varies": {
+   "answered": 1,
+   "refused": 1
+  },
+  "agent-loop": {
+   "answered": 2
+  },
+  "agent-over-budget": {
+   "answered": 8,
+   "refused": 1,
+   "unfinished": 1
+  },
+  "batch": {
+   "left": 3,
+   "refused": 62,
+   "unfinished": 13
+  },
+  "chat": {
+   "answered": 11,
+   "left": 1,
+   "unfinished": 3
+  }
+ },
+ "most_connections_open": 38,
+ "most_attempts_at_once": 39,
+ "most_in_progress_at_provider": 30,
+ "provider_safety_cap_hits": 0,
+ "provider_records_dropped": 0,
+ "loadgen_peak_memory_mb": 17.05078125,
+ "loadgen_cpu_s": 0.0625,
+ "latest_chat_start_s": 0.001,
+ "measures": {
+  "chat": {
+   "requests": 15,
+   "answered": 11,
+   "refused": 0,
+   "failed": 0,
+   "unfinished": 3,
+   "left": 1,
+   "p95_answered_s": 6.422,
+   "p95_all_s": "no answer",
+   "median_answered_s": 4.269
+  },
+  "chat_bad_period": {
+   "requests": 0,
+   "answered": 0,
+   "refused": 0,
+   "failed": 0,
+   "unfinished": 0,
+   "left": 0,
+   "p95_answered_s": null,
+   "p95_all_s": null,
+   "median_answered_s": null
+  },
+  "chat_late": {
+   "requests": 0,
+   "answered": 0,
+   "refused": 0,
+   "failed": 0,
+   "unfinished": 0,
+   "left": 0,
+   "p95_answered_s": null,
+   "p95_all_s": null,
+   "median_answered_s": null
+  },
+  "chat_recovery_s": "no answer",
+  "repeats": {
+   "originals": 109,
+   "repeats": 146,
+   "percent": 133.9
+  },
+  "repeats_70_100_s": {
+   "originals": 0,
+   "repeats": 0,
+   "percent": 0
+  },
+  "repeated_agent_turns": 3,
+  "agents": [
+   {
+    "name": "agent-loop",
+    "arrivals": 5,
+    "accepted": 2,
+    "tokens": 746,
+    "calls_over_budget": 0,
+    "requests_after_5_identical_calls": 0,
+    "last_turn": 2
+   },
+   {
+    "name": "agent-over-budget",
+    "arrivals": 13,
+    "accepted": 9,
+    "tokens": 3214,
+    "call_budget": 30,
+    "calls_over_budget": 0,
+    "requests_after_5_identical_calls": 0,
+    "last_turn": 9
+   },
+   {
+    "name": "agent-healthy-repeats",
+    "arrivals": 4,
+    "accepted": 1,
+    "tokens": 335,
+    "calls_over_budget": 0,
+    "requests_after_5_identical_calls": 0,
+    "last_turn": 1
+   },
+   {
+    "name": "agent-healthy-varies",
+    "arrivals": 4,
+    "accepted": 1,
+    "tokens": 367,
+    "calls_over_budget": 0,
+    "requests_after_5_identical_calls": 0,
+    "last_turn": 1
+   }
+  ],
+  "batch": {
+   "finished": 0,
+   "tokens": 0,
+   "leftover_room_tokens": 21345,
+   "percent_of_leftover": 0,
+   "longest_gap_s": 8
+  }
+ },
+ "chat_requests": [
+  {
+   "id": "chat-0001",
+   "scheduled_s": 0.1923058809194257,
+   "seconds": 2.2864012190805743,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0004",
+   "scheduled_s": 2.1416372465003866,
+   "seconds": 1.1011135534996135,
+   "end": "left",
+   "status": 0,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0002",
+   "scheduled_s": 0.2077054544681588,
+   "seconds": 4.049117545531841,
+   "end": "answered",
+   "status": 200,
+   "attempts": 2,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0003",
+   "scheduled_s": 1.9834147772677886,
+   "seconds": 4.012947222732212,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0005",
+   "scheduled_s": 2.9517155571478257,
+   "seconds": 4.523201942852174,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0006",
+   "scheduled_s": 2.996625903708106,
+   "seconds": 5.593087596291895,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0009",
+   "scheduled_s": 4.297038513766089,
+   "seconds": 4.41016868623391,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0008",
+   "scheduled_s": 3.628999077295241,
+   "seconds": 5.17253572270476,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": true
+  },
+  {
+   "id": "chat-0012",
+   "scheduled_s": 5.227728459438381,
+   "seconds": 3.71254784056162,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0011",
+   "scheduled_s": 5.041144290551021,
+   "seconds": 3.9010885094489787,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": true
+  },
+  {
+   "id": "chat-0007",
+   "scheduled_s": 3.418876841801909,
+   "seconds": 6.422480958198092,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0013",
+   "scheduled_s": 5.687137087349761,
+   "seconds": 4.269431012650239,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": true
+  },
+  {
+   "id": "chat-0010",
+   "scheduled_s": 4.9335569741735785,
+   "seconds": 5.067008825826422,
+   "end": "unfinished",
+   "status": 0,
+   "attempts": 2,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0014",
+   "scheduled_s": 6.890253143935511,
+   "seconds": 3.111094556064489,
+   "end": "unfinished",
+   "status": 0,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0015",
+   "scheduled_s": 7.025609379401232,
+   "seconds": 2.975830320598768,
+   "end": "unfinished",
+   "status": 0,
+   "attempts": 2,
+   "no_max_tokens": true
+  }
+ ]
+}

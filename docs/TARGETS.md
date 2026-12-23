@@ -136,6 +136,7 @@ Each comparison runs at least 3 times with fixed random seeds, and the lowest an
 
 - Recovery time: how long chat takes to work again after the provider recovers.
 - How many requests the circuit breaker refused.
+- How many agent turns were begun again under a new request ID. After its retries fail, an agent waits and tries the same turn again as a new request. The provider sees an original, so this target does not count it as a repeat. The number is shown beside the percentage in every run.
 
 This is a supporting feature, so its result is not a headline.
 
@@ -191,7 +192,7 @@ One run lasts 2 minutes. All traffic shares one simulated provider.
 
 - **Limit:** 120,000 tokens a minute, refilled continuously, with at most 10,000 saved up.
 - **Bad period:** 80% of requests fail from 70 to 90 seconds. Results from 70 to 100 seconds are reported separately, which allows 10 seconds to recover.
-- **Slows down when busy:** full speed for up to 7 answers at once, then slower for all of them. The 7 is a starting value, see "Rules".
+- **Slows down when busy:** full speed for up to 7 answers at once, then slower for all of them. The 7 is frozen with the rest of the load.
 
 **Runs, each with the same 3 seeds**
 
@@ -207,6 +208,53 @@ That is 12 runs, about 24 minutes. The delay test (target 7) and a token-budget 
 - The load is tuned in Phase 2, before AEGIS has any controls, until the run without AEGIS misses its targets. Then it is frozen.
 - A run may send at most 5,000 requests. Every attempt counts, including rejected ones and retries. The load generator stops at the cap, and a run that reaches it is marked incomplete and not used as a result.
 - Retries sent by AEGIS itself are counted by the simulated provider and reported.
+
+**Frozen load (2026-12-23)**
+
+The load is frozen in `scenarios/main.json`. Its SHA-256 hash, worked out with line endings written as LF, is:
+
+```
+86dd5ab91258a3bc852a7021aaef92c00506010020677509cc839628633f6715
+```
+
+The load generator refuses to start a baseline or comparison run with any other scenario. Changing the load means tuning again and repeating every baseline and comparison run.
+
+- **Sending stops at 115 s.** All traffic is sent until then. At 120 s everything still running is cut off and reported as unfinished.
+- **Chat counts if it is scheduled before 105 s.** Answers can take much longer than usual without AEGIS, so later requests would often be cut off by the end of the run. They are reported separately. This is the same in every run.
+- **Two p95 values are shown for chat.** The p95 of answered requests decides target 1. The second one counts requests without an answer as the slowest, and says "no answer" if more than 5% got none. Clients who chose to leave are in neither.
+- **Target 1 is compared seed by seed.** Each run with all traffic is compared with the chat-alone run of the same seed, and every seed must pass. This was written down before any baseline run.
+- **After a final refusal or failed retries:** chat gives up. Batch moves on to its next item. An agent waits 2 s, then tries the same turn again as a new request. An agent told not to retry (`x-should-retry: false`) ends its run. The rules are the same with and without AEGIS.
+
+| Agent | Tokens in at the start | Growth per turn | Pause between turns | Largest request |
+|---|---|---|---|---|
+| Looping | 300 | 46 | 1 s | 3,114 at its limit of 60 turns |
+| Over budget | 300 | none | 1 s | 400 |
+| Healthy, both | 300 | 46 | 3.15 s | 1,642 at turn 28, the most they reach at full speed |
+
+"Largest request" is the input plus 100 tokens reserved for the answer.
+
+**The healthy agents peak just under a known weak spot.** By hand, the design may miss the 15 s part of target 8 when agent requests grow above about 1,650 tokens. This load stays just below that, so passing here does not show that larger agent requests are safe. Those are tested separately in Phase 3, Session 2.
+
+**Planned tokens a second at full speed** (seeds 1, 2, 3 and 101): chat 765 to 837, the two healthy agents together 475 to 476. Of the provider's 2,000, that leaves clear room for batch. Without AEGIS, the looping agent alone would use 789 to 839 at full speed, so a slow chat without AEGIS cannot be blamed on batch alone.
+
+**Tuning history (2026-12-23)**
+
+Tuning used 2 of the 6 allowed runs, both with seed 101. The load that was planned met every condition, so no load setting was changed. Both runs were valid, and the provider counted every attempt that was sent.
+
+| | Run 1: chat alone | Run 2: all traffic, no AEGIS |
+|---|---|---|
+| Attempts | 290 | 3,155 |
+| Chat p95, answered (requests) | 1.951 s (133) | 6.190 s (121) |
+| Chat p95, counting requests without an answer | 1.951 s (133) | no answer (129) |
+| Chat refused, counted part | 0 of 143 | 8 of 143 |
+| Target 1: chat p95 against run 1 | - | 3.17x, missed |
+| Target 2: chat turned away | - | 8, missed |
+| Target 4: calls over the budget of 30 | - | 30, missed |
+| Target 5: requests after 5 identical calls | - | 41, missed |
+| Target 6: repeats divided by originals | 27.8% | 151.8%, missed |
+| Agent turns begun again under a new ID | - | 27 |
+
+Chat alone also goes over 10% repeats, all of them from the bad period. So part of the miss on target 6 comes from the provider failing and not from the other traffic. A 10-second trial with seed 100 ran before tuning, to check the tools. It is not a result.
 
 **Limit on answers in progress**
 
