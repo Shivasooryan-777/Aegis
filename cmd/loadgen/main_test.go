@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -32,13 +33,19 @@ func TestOnlyThisMachine(t *testing.T) {
 
 // Headers and content must not depend on where the traffic is sent.
 func TestHeadersAndReply(t *testing.T) {
+	// The server runs its handler in another goroutine, so the handler and the
+	// test may touch these two only while holding the lock.
+	var mu sync.Mutex
 	var got http.Header
 	var calls int
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)
+		mu.Lock()
 		calls++
 		got = r.Header.Clone()
-		if calls == 2 { // drop a reused connection without an answer
+		call := calls
+		mu.Unlock()
+		if call == 2 { // drop a reused connection without an answer
 			conn, _, _ := w.(http.Hijacker).Hijack()
 			conn.Close()
 			return
@@ -62,19 +69,26 @@ func TestHeadersAndReply(t *testing.T) {
 	if r != want {
 		t.Errorf("got %+v, want %+v", r, want)
 	}
+	mu.Lock()
+	headers := got
+	mu.Unlock()
 	for name, value := range map[string]string{
 		"X-Aegis-Tenant": "agents", "X-Aegis-Priority": "agent", "X-Aegis-Run-Id": "agent-loop", "X-Stainless-Retry-Count": "1",
 		"X-Mock-Kind": "agent-loop", "X-Mock-Run-Id": "agent-loop", "X-Mock-Request-Id": "agent-loop-t002-1", "X-Mock-Attempt": "2",
 	} {
-		if got.Get(name) != value {
-			t.Errorf("%s is %q, want %q", name, got.Get(name), value)
+		if headers.Get(name) != value {
+			t.Errorf("%s is %q, want %q", name, headers.Get(name), value)
 		}
 	}
 	if open.now.Load() != 1 || open.most.Load() != 1 {
 		t.Errorf("%d open and at most %d, want 1 and 1", open.now.Load(), open.most.Load())
 	}
-	if r := send(t.Context(), q, 1); r.Status != 0 || !r.Sent || calls != 2 {
-		t.Errorf("after a dropped connection: %+v and %d calls, want no hidden resend", r, calls)
+	r = send(t.Context(), q, 1)
+	mu.Lock()
+	total := calls
+	mu.Unlock()
+	if r.Status != 0 || !r.Sent || total != 2 {
+		t.Errorf("after a dropped connection: %+v and %d calls, want no hidden resend", r, total)
 	}
 }
 
@@ -228,16 +242,16 @@ func TestOnlyTheFrozenScenarioIsMeasured(t *testing.T) {
 	}{{"baseline", true}, {"comparison", true}, {"tuning", false}, {"trial", false}}
 	for _, tt := range tests {
 		t.Run(tt.purpose, func(t *testing.T) {
-			asked := 0
+			var asked atomic.Int64 // counted in the server's goroutine
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				asked++
+				asked.Add(1)
 				w.WriteHeader(http.StatusTeapot) // stops the runs that are allowed
 			}))
 			defer srv.Close()
 			err := start(t.Context(), []string{"-scenario", shortFile(t), "-provider", srv.URL, "-purpose", tt.purpose,
 				"-laptop", "test", "-out", t.TempDir()}, io.Discard)
-			if err == nil || strings.Contains(err.Error(), "frozen") != tt.refused || (asked == 0) != tt.refused {
-				t.Errorf("error %v after %d requests", err, asked)
+			if err == nil || strings.Contains(err.Error(), "frozen") != tt.refused || (asked.Load() == 0) != tt.refused {
+				t.Errorf("error %v after %d requests", err, asked.Load())
 			}
 		})
 		if err := checkFrozen(tt.purpose, frozenHash); err != nil {

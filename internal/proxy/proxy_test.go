@@ -129,11 +129,16 @@ func reasonOf(t *testing.T, body string) string {
 }
 
 func TestForwardsRequestUnchanged(t *testing.T) {
-	var got *http.Request
-	var gotBody string
+	// The handler runs in another goroutine and hands over copies: a request may
+	// not be used after its handler has returned.
+	type arrival struct {
+		method, uri, host, body string
+		header                  http.Header
+	}
+	arrivals := make(chan arrival, 10)
 	p := provider(t, func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
-		got, gotBody = r, string(b)
+		arrivals <- arrival{r.Method, r.URL.RequestURI(), r.Host, string(b), r.Header.Clone()}
 	})
 	a := start(t, p.URL, nil)
 	mustPost(t, a.url+"/t/reports/v1/chat/completions?version=2", goodBody, http.Header{
@@ -151,14 +156,18 @@ func TestForwardsRequestUnchanged(t *testing.T) {
 		"Proxy-Authorization":     {"x"},
 		"User-Agent":              {""}, // stops the test client adding one
 	})
-	if gotBody != goodBody {
-		t.Errorf("body changed to %q", gotBody)
+	if n := len(arrivals); n != 1 {
+		t.Fatalf("the provider got %d requests, want 1", n)
 	}
-	if got.URL.RequestURI() != "/v1/chat/completions?version=2" || got.Method != "POST" {
-		t.Errorf("called %s %s", got.Method, got.URL)
+	got := <-arrivals
+	if got.body != goodBody {
+		t.Errorf("body changed to %q", got.body)
 	}
-	if want := strings.TrimPrefix(p.URL, "http://"); got.Host != want {
-		t.Errorf("host %s, want %s", got.Host, want)
+	if got.uri != "/v1/chat/completions?version=2" || got.method != "POST" {
+		t.Errorf("called %s %s", got.method, got.uri)
+	}
+	if want := strings.TrimPrefix(p.URL, "http://"); got.host != want {
+		t.Errorf("host %s, want %s", got.host, want)
 	}
 	want := http.Header{
 		"Authorization":           {"Bearer k"},
@@ -168,8 +177,8 @@ func TestForwardsRequestUnchanged(t *testing.T) {
 		"X-Many":                  {"one", "two"},
 		"Content-Length":          {fmt.Sprint(len(goodBody))},
 	}
-	if fmt.Sprint(got.Header) != fmt.Sprint(want) {
-		t.Errorf("headers\n got %v\nwant %v", got.Header, want)
+	if fmt.Sprint(got.header) != fmt.Sprint(want) {
+		t.Errorf("headers\n got %v\nwant %v", got.header, want)
 	}
 }
 
