@@ -1,0 +1,16 @@
+# AI agent files
+CLAUDE.md
+AGENTS.md
+.claude/
+MASTER.md
+MASTER.docx
+TECHNICAL_MASTER.md
+TECHNICAL_MASTER.docx
+docs/PROGRESS.md
+obsidian/
+.obsidian/
+
+# local files
+.env
+.cache/
+bin/
