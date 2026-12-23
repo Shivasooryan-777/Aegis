@@ -56,10 +56,13 @@ A package is a folder of Go code with one job. The four that make decisions (`sc
 | `internal/retry` | Retry allowance, waiting time, circuit breaker, and memory of requests that were never sent | `Allowance`, `Breaker`, `Outcome`, `Unsent` | Send anything itself, or see a request body: it is given a hash |
 | `internal/metrics` | Counters and the `/metrics` page | `Registry` | Use tenant or run names as unlimited labels |
 | `internal/config` | Settings, defaults and checks at start-up | `Config` | Hold API keys |
+| `internal/hiresclock` | A fine-grained clock for the test tools, comparable between programs | none | Be used for AEGIS's decisions |
 | `cmd/mockprovider` | The simulated provider | `Provider`, `Scenario` | Share decision code with AEGIS, or a mistake could hide itself |
 | `cmd/loadgen` | Send test traffic and write results | `Workload`, `Result` | Go past 5,000 attempts, 50 connections or 2 minutes |
 
 AEGIS holds no provider key. It passes on the `Authorization` header it receives and does not store or log it.
+
+**Headers.** AEGIS forwards all request headers except `X-Aegis-*` and the connection-level ones, such as `Connection`, `Keep-Alive`, `Transfer-Encoding` and `Upgrade`. It must never read `X-Mock-*` headers. The test tools use them, and AEGIS must not be able to tell a test from real traffic.
 
 > **Go in plain words: mutex.** A mutex is a lock on shared data. A goroutine takes the lock, makes its change and releases it, so two requests cannot both take the last free place. AEGIS never waits for the network while holding one.
 

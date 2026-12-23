@@ -105,7 +105,7 @@ Each comparison runs at least 3 times with fixed random seeds, and the lowest an
 
 **Identical** means the same tool name and the same arguments. It does not mean identical messages.
 
-**Measured by:** the simulated provider plays an agent that gets stuck, and counts the requests it receives after the fifth identical call.
+**Measured by:** the load generator plays an agent that gets stuck, and the simulated provider counts the requests it receives after the fifth identical call.
 
 **Rules**
 
@@ -217,5 +217,9 @@ That is 12 runs, about 24 minutes. The delay test (target 7) and a token-budget 
 
 - **The simulated provider refills its limit continuously** instead of resetting it each minute. Real providers may differ, so results near the limit may not carry over to them.
 - **The simulated provider charges tokens up front.** It takes input plus `max_tokens` when a request arrives and returns the unused part when the request ends. If a request has no `max_tokens`, it takes the input on arrival and the answer when it ends. Real providers may count differently.
+- **What the simulated provider charges at the end.** A finished answer costs its real input and output. A cancelled one costs its input plus the answer tokens produced so far. A failed (500) or refused one costs nothing. An answer never goes past `max_tokens`. Without `max_tokens`, the stock can go below zero, and new requests get 429 until it recovers. Each 429 carries `Retry-After`.
 - **The simulated provider slows down when it is busy.** Without this, rough estimates put chat at about 1.6x to 2.4x its normal p95 without AEGIS, too close to the 2x target to prove anything. Real providers may slow down differently or not at all.
+- **How it slows down.** An answer is 0.5 s of work plus 1 s for every 100 tokens. With more than 7 in progress, each one runs at 7 divided by the number in progress, worked out again whenever one starts or ends. A failure takes the 0.5 s and holds a place while it runs.
+- **Luck is repeatable.** Faults depend on the seed, the request ID and how many times the provider has accepted that ID. A 429 for lack of tokens does not change a request's luck. The bad period depends on the time, so a request that arrives at a different moment can still meet a different failure rate.
+- **A run that hits the simulated provider's own safety cap** (64 requests in progress) is not valid and is not used. The cap protects the laptop and is not provider behavior.
 - **The estimates behind this scenario are rough.** They came from a throwaway calculation, not from AEGIS. With full speed for up to 6 answers, a rough version of the controls gave 1.7x to 2.5x, so AEGIS may miss target 1. A value of 7 was not estimated.
