@@ -216,5 +216,6 @@ That is 12 runs, about 24 minutes. The delay test (target 7) and a token-budget 
 ## 4. Assumptions
 
 - **The simulated provider refills its limit continuously** instead of resetting it each minute. Real providers may differ, so results near the limit may not carry over to them.
+- **The simulated provider charges tokens up front.** It takes input plus `max_tokens` when a request arrives and returns the unused part when the request ends. If a request has no `max_tokens`, it takes the input on arrival and the answer when it ends. Real providers may count differently.
 - **The simulated provider slows down when it is busy.** Without this, rough estimates put chat at about 1.6x to 2.4x its normal p95 without AEGIS, too close to the 2x target to prove anything. Real providers may slow down differently or not at all.
 - **The estimates behind this scenario are rough.** They came from a throwaway calculation, not from AEGIS. With full speed for up to 6 answers, a rough version of the controls gave 1.7x to 2.5x, so AEGIS may miss target 1. A value of 7 was not estimated.

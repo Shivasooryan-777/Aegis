@@ -1,0 +1,388 @@
+# AEGIS: Design
+
+AEGIS is a small traffic controller that sits between an AI application and its LLM provider. This document describes how it will work, before any code is written. The targets it must meet are in [TARGETS.md](TARGETS.md).
+
+Numbers marked *(start)* are starting values for settings. They get tuned later, and results report the values used.
+
+## 1. The path of one request
+
+```
+ App
+  |  POST /v1/chat/completions
+  v
+ 1. READ      Read the whole request. Work out tenant, priority, run ID, deadline,
+  |             token estimate, and whether this is a repeat (section 3.7).
+  |             refuse: 400 not valid, 413 too_large, 413 exceeds_token_limit
+  v
+ 2. RUN GUARD Is this agent repeating itself, or over its budget?
+  |             refuse: 429 loop_detected, 429 run_budget
+  v
+ 3. BREAKER   Is the provider failing? Is this a repeat with no allowance left?
+  |             refuse: 503 circuit_open, 503 retry_limit
+  v
+ 4. QUEUE     Wait for a turn. Chat goes ahead of agents and batch.
+  |             refuse: 503 queue_full, 504 deadline
+  |             client leaves: removed, never sent
+  v
+ 5. START     One decision: a free place AND enough tokens AND a request to spare.
+  |
+  v
+ 6. CALL      Send to the provider. Client leaves: the call is cancelled.
+  |             failed and worth another try: back to step 4, if allowed
+  v
+ 7. SETTLE    Free the place. Swap the token estimate for the real usage.
+  |             Tell the circuit breaker how it went.
+  v
+ App gets the provider's answer, or a reason why not.
+```
+
+Every step that decides something writes one log line with its reason. Prompts, answers and keys are never logged.
+
+> **Go in plain words: goroutine.** A goroutine is a task that runs alongside others and costs very little. Go's web server starts one for each request, so a request waiting in the queue is a paused goroutine and does not hold up the rest.
+
+> **Go in plain words: context.** A context is a "stop" signal passed along with a piece of work. Go's web server cancels a request's context when the client's connection closes. AEGIS hands that same context to the provider call, so when the client leaves, the call stops too.
+
+## 2. Packages
+
+A package is a folder of Go code with one job. The four that make decisions (`scheduler`, `budget`, `runguard`, `retry`) know nothing about HTTP and never read the clock themselves. They are given a clock, so tests can move time forward without waiting.
+
+| Package | Job | Main types | Must not |
+|---|---|---|---|
+| `cmd/aegis` | Start the program, load settings, connect the parts, stop cleanly | none | Contain decision rules |
+| `internal/proxy` | Read requests, call each part in order, forward to the provider, write answers | `Server`, `Request` (tenant, priority, run ID, deadline, estimate) | Decide who goes next, log prompts or keys |
+| `internal/scheduler` | Queue, turn order and places in progress | `Scheduler`, `Ticket` (one waiting request), `Class` (`interactive`, `agent`, `batch`) | Know about HTTP, grow without limit |
+| `internal/budget` | Requests and tokens per minute | `Bucket`, `Reservation` | Know about priorities or runs |
+| `internal/runguard` | Per-run budgets and loop detection | `Guard`, `Run`, `ToolCall` | Keep the text of tool calls after checking them |
+| `internal/retry` | Retry allowance, waiting time, circuit breaker, and memory of requests that were never sent | `Allowance`, `Breaker`, `Outcome`, `Unsent` | Send anything itself, or see a request body: it is given a hash |
+| `internal/metrics` | Counters and the `/metrics` page | `Registry` | Use tenant or run names as unlimited labels |
+| `internal/config` | Settings, defaults and checks at start-up | `Config` | Hold API keys |
+| `cmd/mockprovider` | The simulated provider | `Provider`, `Scenario` | Share decision code with AEGIS, or a mistake could hide itself |
+| `cmd/loadgen` | Send test traffic and write results | `Workload`, `Result` | Go past 5,000 attempts, 50 connections or 2 minutes |
+
+AEGIS holds no provider key. It passes on the `Authorization` header it receives and does not store or log it.
+
+> **Go in plain words: mutex.** A mutex is a lock on shared data. A goroutine takes the lock, makes its change and releases it, so two requests cannot both take the last free place. AEGIS never waits for the network while holding one.
+
+> **Go in plain words: interface.** An interface lists what something can do without saying how. The scheduler asks "are there enough tokens?" through an interface, so a test can hand it a simple stand-in.
+
+## 3. Rules
+
+### 3.1 Queue
+
+- Each priority has its own waiting line with a fixed length *(start: interactive 50, agent 50, batch 100)*.
+- A full line refuses at once with 503 `queue_full`.
+- A request body can be at most 1 MiB *(start)*, so all three lines together hold at most about 200 MiB.
+- Each request has a deadline that covers waiting and answering *(start: interactive 30 s, agent 120 s, batch 300 s)*. The app can set its own.
+- A request whose deadline passes, or whose client leaves, is taken out of the line and never sent.
+
+**Example.** 100 batch requests are waiting. Number 101 gets 503 `queue_full` with `Retry-After`. A chat request arriving at the same moment joins its own line, which is empty.
+
+> **Go in plain words: channel.** A channel is a pipe between goroutines. Each waiting request listens on its own channel, and the scheduler sends "your turn" down it. The request listens for "client left" and "deadline passed" at the same time and acts on whichever comes soonest.
+
+### 3.2 Scheduling
+
+Whenever a place frees up, tokens refill or a request arrives, the scheduler picks the next one:
+
+1. **Overdue work.** If agents or batch have waited 5 s *(start)* since their class last started a request, the most overdue class goes next. Its turn is held until it can start, so chat waits too. It may use the tokens kept for chat, or batch could wait too long (section 6).
+2. **Chat.** Otherwise `interactive` goes ahead of everything else.
+3. **Agents and batch.** They share what is left, with 2 agent starts for each batch start *(start)*. They must also leave 4,000 tokens *(start)* in stock for chat.
+
+Within one priority, tenants take turns, so a tenant with 40 waiting requests and a tenant with 1 alternate.
+
+**Example.** The cap is 7 places with 4 kept for chat, so agents and batch can use 3. In progress: 2 chat, 1 agent, 2 batch. Waiting: 1 chat (400 tokens), 1 agent (700), 1 batch (1,200). Stock: 6,000 tokens.
+
+- The chat request starts. Stock is now 5,600.
+- The agent request waits, because agents and batch already use their 3 places.
+- A batch request finishes. It is the agents' turn, and 5,600 - 700 leaves 4,900, above the 4,000 kept for chat. The agent request starts.
+
+### 3.3 Cap on answers in progress
+
+- One setting caps the provider calls running at once *(start: 7)*. Another keeps some of those places for chat *(start: 4)*.
+- Chat can use every place. Agents and batch together can use the places not kept for chat. Overdue work may take any free place.
+- The starting values were chosen knowing that the simulated provider slows down above 7 answers at once. Results must say so. With a real provider, the user has to find a good value.
+
+**Example.** 3 batch requests are running and the other 4 places are empty. A fourth batch request waits, even though there is room. A chat user arriving now starts at once.
+
+### 3.4 Budget: tokens and requests per minute
+
+Think of a tank that refills steadily. Each request takes tokens out, and it waits if there are not enough.
+
+- AEGIS sets its tank 5% below the provider's limit *(start)*, because its count is never exactly the provider's. That applies to the refill rate and to the size of the tank.
+
+| Tank setting | Provider (simulated) | AEGIS *(start)* |
+|---|---|---|
+| Refill | 2,000 tokens a second | 1,900 a second |
+| Maximum size | 10,000 | 9,500 |
+| Stock at start-up | 10,000 (full) | 9,500 (full) |
+| Kept for chat | - | 4,000 |
+
+- The tank never holds more than its maximum. Tokens that are put back or refilled above it are lost.
+- Starting full assumes the provider is full too. After a restart in the middle of traffic that may be wrong, and the provider may answer 429 until the counts agree. The starting stock is a setting.
+- A real provider may not publish how much it lets you save up. The user then has to choose a tank size.
+- AEGIS refuses to start if the tokens kept for chat are not less than the tank size.
+- **Before sending,** it reserves an estimate: the size of the messages and tool definitions in bytes, divided by 4, plus the most tokens the answer may use (`max_tokens` or `max_completion_tokens`).
+- **If the request sets no answer limit,** what happens depends on whether it belongs to an agent run:
+
+| Request | Reserved for the answer | Sent to the provider |
+|---|---|---|
+| In an agent run | 1,024 *(start)* | `max_tokens: 1024` is added, so it is a real ceiling |
+| Not in an agent run | 1,024 *(start)* | Unchanged, so the answer can be longer than the estimate |
+
+- **After the answer,** it swaps the estimate for the usage the provider reported, and puts back the difference.
+- If the provider still answers 429, AEGIS starts nothing new until the time the provider gave has passed.
+
+| How the call ended | What happens to the reservation |
+|---|---|
+| Never sent | All returned |
+| Answered, with usage | Replaced by the real usage |
+| Refused by the provider (429 or 5xx) | Tokens returned. The request itself still counts |
+| Cancelled, timed out or no usage reported | Kept in full, because the provider may have done the work |
+
+**Example.** The provider allows 120,000 tokens a minute, so AEGIS uses 114,000, or 1,900 a second. A batch request has 3,200 bytes of messages and allows 400 answer tokens. AEGIS reserves 3,200 / 4 + 400 = 1,200. The provider reports 790 in and 250 out, 1,040 in total, so 160 go back.
+
+**Example, no answer limit.** A chat request has 1,200 bytes of messages and sets no limit. It is not in a run, so AEGIS reserves 1,200 / 4 + 1,024 = 1,324 and leaves the request as it is.
+
+- The answer is 100 tokens. The real usage is 400, so 924 go back.
+- The answer is 3,000 tokens. The real usage is 3,300, so AEGIS takes 1,976 more. The tank may drop below zero, and new requests then wait for it to refill, about 1 s here. The running answer is never cut off.
+
+**Requests that could never fit.** A reservation larger than the tank would wait until its deadline for nothing. AEGIS checks this on arrival and refuses at once with 413 `exceeds_token_limit`:
+
+| Priority | Largest reservation allowed |
+|---|---|
+| `interactive` | The whole tank: 9,500 |
+| `agent`, `batch` | The tank minus the tokens kept for chat: 9,500 - 4,000 = 5,500 |
+
+- The refusal is final, so it carries `x-should-retry: false`. The message gives the size of the reservation and the limit, and suggests a shorter input or a lower `max_tokens`.
+- The check uses the estimate, so a large `max_tokens` is refused even if the real answer would have been short.
+- Overdue work may use the tokens kept for chat, but the 5,500 limit still applies. Otherwise a request could fit or not depending on how long it had waited.
+- The refused request uses no run budget and never joins the queue.
+
+**Example.** A batch request has 8,000 bytes of messages and `max_tokens` of 4,000. It needs 8,000 / 4 + 4,000 = 6,000, more than 5,500, so it is refused at once. With `max_tokens` of 3,000 it needs 5,000 and joins the queue. The same 6,000 request sent as `interactive` is accepted.
+
+### 3.5 Run guard: budgets for one agent run
+
+A run is recognised by its tenant and `X-Aegis-Run-Id` together. Each run has a budget for calls, tokens and time *(start: 100 calls, 200,000 tokens, 30 minutes)*.
+
+- The check happens on arrival, before the queue. Checking and reserving are one step, so several calls sent at once cannot share the same last place.
+- Calls still waiting or in progress count in full: one call each, and the reserved tokens.
+- Every attempt that reaches the provider counts as a call, including retries. A retry that would go over the budget is not sent.
+- If the request sets no answer limit, AEGIS adds a default `max_tokens` of 1,024 *(start)* and sends it to the provider. The response carries a header saying so.
+- A run is forgotten after 30 minutes without a call. AEGIS tracks at most 10,000 runs, then refuses new ones with 503 `too_many_runs`.
+
+**Example, calls.** The budget is 30 and 27 are used. The agent sends 4 at once. Three are accepted and the fourth gets 429 `run_budget`.
+
+**Example, tokens.** The budget is 20,000. 17,000 are used and two calls in progress hold 1,200 each, which makes 19,400. A new call needs 1,200, which would make 20,600, so it is refused. This refusal is temporary, because the two calls may use less than they hold. The reason is `run_budget_reserved`, with `Retry-After`. If the 17,000 used were 19,000, the refusal would be final: `run_budget`.
+
+**Limits**
+
+- Tokens can go over if the input estimate is too low. With 4 calls at once, the total stays within one request as long as each estimate is low by no more than 25% of the request. Text that packs more tokens into fewer bytes could break this. The test measures it.
+- A run is refused when its next call *might* not fit, even if the real answer would have been short. Budgets need room for one full-size answer.
+
+### 3.6 Loop detection
+
+AEGIS looks for repeated **tool calls**. It does not compare messages, because an agent's messages grow on every turn. The agent sends its whole conversation each time, so the evidence is already in the request:
+
+1. Walk through the conversation and list the tool calls the model made, in order.
+2. Rewrite each call's arguments in one standard form: parsed as JSON, keys sorted, extra spaces removed. Arguments that are not valid JSON are compared as they are.
+3. Count how many calls at the end of the list have the same tool name and the same arguments.
+4. If the count reaches the setting (5 by default), refuse with 429 `loop_detected`.
+
+A new message from the user resets the count, because a person has stepped in. This is a setting, on by default. Agents that write their own "continue" messages as the user would escape the check, so they should turn it off.
+
+**Example.** The conversation ends with these calls:
+
+| Call | Tool | Arguments | Count |
+|---|---|---|---|
+| 1 | `grep` | `{"path":"src","pattern":"TODO"}` | 1 |
+| 2 | `read` | `{"path":"main.go"}` | 1 |
+| 3 | `grep` | `{"path":"src","pattern":"TODO"}` | 1 |
+| 4 | `grep` | `{"pattern":"TODO", "path":"src"}` | 2, same call in a different order |
+| 5 to 7 | `grep` | same again | 5 |
+
+The request carrying call 7 is refused. If the agent sends it again it is refused again, because the conversation still ends the same way.
+
+This works without a run ID. It does not catch an agent that alternates between two calls, or one that deletes its older messages. The run budget is the backstop for those.
+
+### 3.7 Retries and circuit breaker
+
+**Which failures are tried again:** 429, 500, 502, 503, 504, and connections that fail before an answer arrives. AEGIS tries at most once more *(start)*.
+
+**How long it waits:** the provider's `Retry-After` if there is one. Otherwise a random time up to 0.5 s, so requests that failed together do not return together. If the wait would pass the deadline, it gives up at once. While waiting, a request gives back its place and tokens, then queues again.
+
+**The allowance:** each original request sent to the provider adds 0.1, and each repeat costs 1. It starts at 0, so repeats that AEGIS can see stay at or below 10% of originals.
+
+**Retries sent by apps** count too. AEGIS recognises one by a single sign: the `x-stainless-retry-count` header, which the OpenAI SDK adds.
+
+| Header | AEGIS treats it as | Effect |
+|---|---|---|
+| 1 or more, and an earlier try was sent to the provider | A repeat | Costs 1 from the allowance. With none left: 503 `retry_limit` |
+| 1 or more, but no try was ever sent | An original | Same as an original |
+| 0 | An original | Adds 0.1 to the allowance once sent |
+| Missing or not a number | An original, because AEGIS cannot tell | Same as an original |
+
+AEGIS does not guess that an unmarked request is a retry by comparing it with others, because two users can honestly ask the same thing.
+
+**When it cannot tell,** an unmarked retry is let through like any other request and even adds 0.1 to the allowance. The 10% limit does not hold for such apps. They are still held back by the open breaker, the queue, the token budget and, for agents, the run budget. The metrics count requests without the header, so the gap is visible.
+
+**Retries of requests that were never sent.** If AEGIS refused a request, or its client left the queue, the provider never saw it. Its retry is not a repeat, so it costs nothing and cannot get `retry_limit`. AEGIS recognises these with a small, short-lived memory:
+
+1. When a request ends without any try of it being sent, AEGIS makes a hash of the tenant and the body, and adds 1 to a count stored under that hash.
+2. When a marked retry arrives, AEGIS looks up its hash. If the count is above 0, it takes 1 off and treats the retry as an original.
+3. If that retry is refused too, it is remembered again, so the next one is also free.
+4. A repeat of a request that *was* sent is never put in this memory, even when AEGIS refuses it. It stays a repeat.
+
+> **In plain words: hash.** A hash is a fixed-size fingerprint of some data. The same data always gives the same fingerprint, and the data cannot be read back out of it. AEGIS mixes in a random secret made at start-up, so nobody could test guessed prompts against the fingerprints. They are never logged or written to disk.
+
+| Limit on this memory | Value *(start)* |
+|---|---|
+| Kept for | 2 minutes, the longest `Retry-After` the OpenAI SDK's code sets as its limit. AEGIS itself never asks for more than 60 s |
+| Entries | 10,000. The oldest is dropped when it is full |
+| Size | 32 bytes of hash, a count and a time per entry: about 1 to 2 MB in all (an estimate) |
+
+The count matters when two users of one tenant send the same text. If one was sent and the other refused, one retry is free and one costs 1, whichever comes back sooner. The total is right.
+
+**When the memory misses.** The retry is treated as a repeat and costs 1. This happens if the entry was dropped or expired, AEGIS restarted, or the app changed the body between tries. The OpenAI SDK builds each retry from the same request, so its body should match. The opposite mistake is possible too: if a refused request is never retried, its entry could make one identical repeat free within 2 minutes.
+
+**What counts as sent:** any attempt to call the provider, including one that fails to connect, because AEGIS cannot always tell whether the provider saw it.
+
+A repeat that is allowed but then never sent, for example because the queue is full, gets its 1 back.
+
+**Example.** The allowance is 0. Chat request A arrives while the breaker is open and gets `circuit_open`. Its retry comes 3 s later with count 1. The hash is found, so it passes as an original and adds 0.1 once sent. Request B was sent and the provider answered 500. Its retry is not in the memory, so it needs 1 from the allowance, and gets `retry_limit`.
+
+**The circuit breaker** has three states:
+
+- **Closed (normal).** It remembers the last 20 results. With at least 10 results and half or more failed, it opens.
+- **Open.** New requests get 503 `circuit_open` with `Retry-After`. Those already queued stay until their deadline. This lasts 3 s *(start)*.
+- **Testing.** One request at a time is let through, chat ahead of the rest. Two successes in a row close it and clear its memory. One failure opens it again.
+
+With one provider there is nowhere else to go, so an open breaker always refuses. It is never bypassed.
+
+**Example.** 200 originals have been sent, which earned 20 repeats, and 6 are used. The provider starts failing 80% of calls. After about 13 more results, half of the last 20 have failed and the breaker opens. New requests are refused for 3 s, then one chat request tests the provider. It fails, so the breaker opens for 3 s more. Once the provider recovers, two tests succeed and traffic returns.
+
+## 4. What the caller receives
+
+Refusals are JSON with a machine-readable `reason`. Final refusals also carry `x-should-retry: false`, which tells the OpenAI SDK not to try again.
+
+| What happened | Caller receives | Worth retrying? | Counts against the breaker? |
+|---|---|---|---|
+| Request is not valid | 400 `bad_request` | No | No |
+| Request asks for streaming | 400 `streaming_not_supported` | No | No |
+| Body too large | 413 `too_large` | No | No |
+| Needs more tokens than could ever be free | 413 `exceeds_token_limit` | No | No |
+| Repeated tool calls | 429 `loop_detected` | No | No |
+| Run budget used up | 429 `run_budget` | No | No |
+| Run budget held by calls in progress | 429 `run_budget_reserved` | Yes | No |
+| Too many runs tracked | 503 `too_many_runs` | Yes | No |
+| Waiting line full | 503 `queue_full` | Yes | No |
+| Breaker open | 503 `circuit_open` | Yes | No |
+| Retry allowance used up | 503 `retry_limit` | No | No |
+| Deadline passed while waiting | 504 `deadline` | No | No |
+| Deadline passed during the call | 504 `deadline` | No | No, the app chose the deadline |
+| Client left | Nothing, logged as `client_left` | - | **No** |
+| Provider said 429 | The provider's answer, after any retry | Yes | No, it pauses new starts instead |
+| Provider said 400, 401, 403 or 404 | The provider's answer | No | No |
+| Provider said 500, 502, 503 or 504 | The provider's answer, after any retry | Yes | **Yes** |
+| Could not connect, or connection dropped | 502 `provider_unreachable` | Yes | **Yes** |
+| Provider silent past AEGIS's own time limit *(start: 60 s)* | 504 `provider_timeout` | No | **Yes** |
+
+A cancelled test request counts as neither success nor failure. Its place passes to the next one.
+
+Cancellation is on by default. A setting turns it off, which target 3's comparison needs.
+
+## 5. Labels and integration guide
+
+This section becomes part of the README.
+
+1. Change the app's base URL to `http://127.0.0.1:8080/v1`. Nothing else is required.
+2. **Batch jobs must be labelled** with `X-Aegis-Priority: batch`. Without a label they are treated like live chat and can slow down real users.
+3. Agents should send `X-Aegis-Priority: agent`, and one `X-Aegis-Run-Id` for each run. Without a run ID there is no run budget.
+
+Unlabelled requests count as `interactive`, so changing the base URL never slows live users. That default is a setting. Unlabelled requests are counted in the metrics by tenant and marked in the logs, so a forgotten batch job shows up.
+
+**Setting the priority without changing the app's code.** Put the tenant's name in the base URL and give that tenant a priority in the settings file:
+
+- The batch job uses `http://127.0.0.1:8080/t/reports/v1`.
+- The settings say that tenant `reports` is `batch`.
+
+Most apps already let you set the base URL, so this needs no code change. A header still wins if both are present. Giving each tenant its own key would also work, but AEGIS would then have to manage keys.
+
+## 6. Checks by hand
+
+**Does batch ever stall for more than 15 seconds?** The worst case adds up as follows:
+
+| Step | Longest time |
+|---|---|
+| Wait until batch is overdue | 5.0 s |
+| Overdue agents go ahead | 2.4 s |
+| Wait for a free place | 2.0 s |
+| Wait for 1,200 tokens at 1,900 a second, starting from an empty tank | 0.6 s |
+| The answer itself | 4.5 s |
+| **Total** | **14.5 s** |
+
+**Rechecked with the 9,500 tank: still 14.5 s.** The sum already starts from an empty tank, so the tank's size does not change it. A 1,200-token batch request is well under the 5,500 limit. The sum is also cautious: the tank refills while a request waits for a place, so counting those waits together gives about 13.5 s.
+
+The result depends on four things:
+
+- **Overdue work may use the tokens kept for chat.** If it had to leave the 4,000, the total would be 16.6 s and miss the target.
+- **Agent requests stay small.** The 2.4 s is 2.0 s for a place and 0.4 s for a 700-token agent request. Above about 1,650 tokens the cautious sum passes 15 s. Agent conversations grow, so this can happen.
+- **The batch request is not abandoned after it starts.** If it is, the 5 s clock has restarted but nothing finishes. With no other batch request running, the gap could reach about 20 s. The scenario has 5% of batch clients leaving, so this can happen too.
+- **The provider runs at full speed.**
+
+So 14.5 s is an estimate for the normal case, not a guarantee. The test in Phase 3, Session 2 must include growing agent requests and abandoned batch requests.
+
+**Does batch get half the leftover room?** Chat uses about 800 tokens a second and the healthy agents about 450, so about 750 of the provider's 2,000 are left. Half is 375. Batch should get about 2.3 places, which gives about 610 a second.
+
+**Is there room for chat?** Two requests a second at about 1.5 s each fill about 3 of the 7 places on average.
+
+**Does chat recover within 10 seconds after the bad period?** At most 3 s for the open breaker, plus two chat tests of about 2 s each, makes about 7 s.
+
+These are estimates. The tests decide.
+
+## 7. How each target is tested
+
+| Target | Test | Built in |
+|---|---|---|
+| 1. Chat stays fast | Main scenario, 3 seeds: chat alone, all traffic without AEGIS, all traffic with AEGIS. Timed from each request's scheduled arrival | Baseline: Phase 2, Session 3. Comparison: Phase 4, Session 3 |
+| 2. Chat not turned away | Same runs. Count 429, 503 and 504 for chat outside the reported bad period | Same |
+| 3. Cancelled within 1 s | Same traffic with cancellation on and off inside AEGIS. Compare the leaving time with the provider's stop time. Small test: a client that leaves the queue is never sent | Phase 3, Session 3 |
+| 4. Agent budget | Main scenario for calls. Separate test with 4 calls at once and input estimates that are too low, for tokens | Phase 4, Session 1 |
+| 5. Loop detection | Table of conversations: grown messages, reordered arguments, 4 repeats then a change, same tool with new arguments. Then the main scenario | Phase 4, Session 1 |
+| 6. Retries | The provider counts request IDs it has seen before. Also reports breaker refusals and recovery time | Phase 4, Session 2 |
+| 7. Added delay | Light traffic, short and long conversations, timed with the Windows high-resolution counter | Phase 4, Session 3 |
+| 8. Batch progress | Main scenario: the provider's token counts and batch finishing times | Phase 4, Session 3 |
+
+Each decision package also has small tests with a hand-moved clock. The examples in section 3 become test cases. Three more are needed:
+
+- **Retries of unsent requests:** refused then retried, refused twice, left the queue then retried, sent then retried, two identical requests with one refused, entry expired, memory full.
+- **Tank:** starts at 9,500, never goes above it, and refuses to start with bad settings.
+- **Requests that never fit:** exactly at the limit and one token over, for each priority.
+
+> **Go in plain words: table-driven test.** One test runs through a list of cases, each with an input and the expected result. Adding a case means adding a row.
+
+**What the test tools must do**
+
+- The load generator marks retries the way the OpenAI SDK does, in every run, and respects `Retry-After`. Otherwise refused batch workers would hit the 5,000 cap.
+- Its batch requests set `max_tokens`. Some chat requests leave it out, as real apps do.
+- Its retries send exactly the same body. The request ID that the simulated provider counts goes in a header.
+- Its agent conversations stay under 5,500 tokens including the answer, or AEGIS would refuse them for size.
+
+## 8. Known limits
+
+- One AEGIS process. Budgets and queues are kept in memory and are lost on restart.
+- `POST /v1/chat/completions` is the one supported call. Others get 404.
+- No streaming for now.
+- One provider at a time, with no switching to a second.
+- Labels are trusted. An app can call itself `interactive`.
+- Retries that an app does not mark cannot be recognised, so the 10% limit does not cover them.
+- One request can reserve at most the tank size, or the tank minus the chat reserve for agents and batch. Long conversations and large `max_tokens` values are refused on providers with small limits.
+
+## 9. Decisions
+
+Agreed on 2026-12-23.
+
+1. A default `max_tokens` is added to agent runs alone. Other requests stay unchanged, with 1,024 used as the estimate.
+2. A new user message resets the loop count, as a setting.
+3. The tenant can be named in the base URL.
+4. Retries sent by apps count towards the 10% limit when they are marked.
+5. Streaming requests are refused with a clear reason. This is decided again after Phase 4.
+6. The simulated provider charges tokens up front and returns the unused part.
