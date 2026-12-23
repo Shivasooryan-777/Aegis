@@ -12,7 +12,8 @@ Numbers marked *(start)* are starting values for settings. They get tuned later,
   v
  1. READ      Read the whole request. Work out tenant, priority, run ID, deadline,
   |             token estimate, and whether this is a repeat (section 3.7).
-  |             refuse: 400 not valid, 413 too_large, 413 exceeds_token_limit
+  |             refuse: 400 not valid, 404 unsupported_path, 413 too_large,
+  |                     413 exceeds_token_limit, 503 safety_limit
   v
  2. RUN GUARD Is this agent repeating itself, or over its budget?
   |             refuse: 429 loop_detected, 429 run_budget
@@ -75,6 +76,7 @@ AEGIS holds no provider key. It passes on the `Authorization` header it receives
 - Each priority has its own waiting line with a fixed length *(start: interactive 50, agent 50, batch 100)*.
 - A full line refuses at once with 503 `queue_full`.
 - A request body can be at most 1 MiB *(start)*, so all three lines together hold at most about 200 MiB.
+- **Safety stop, until the queue exists.** AEGIS holds whole requests and whole answers in memory, so it handles at most 100 requests at once *(start)* and refuses more with 503 `safety_limit`. A call whose client has left still counts while it is running. This is a laptop safety stop and not the queue. Phase 3, Session 1 must review or replace it, because 200 waiting requests would not fit under it.
 - Each request has a deadline that covers waiting and answering *(start: interactive 30 s, agent 120 s, batch 300 s)*. The app can set its own.
 - A request whose deadline passes, or whose client leaves, is taken out of the line and never sent.
 
@@ -266,11 +268,17 @@ With one provider there is nowhere else to go, so an open breaker always refuses
 
 Refusals are JSON with a machine-readable `reason`. Final refusals also carry `x-should-retry: false`, which tells the OpenAI SDK not to try again.
 
+- **Labels that are not valid** are refused with 400 `bad_request`: a misspelled priority, a deadline that is not a whole number of milliseconds up to one hour, a tenant name with characters other than letters, digits, dots, dashes and underscores, or a run ID with spaces. Treating a misspelled `batch` as live chat would hide the mistake.
+- **AEGIS reads the provider's whole answer before passing any of it on,** up to 2 MiB *(start)*. That is how it can still say 502 when the connection drops halfway.
+
 | What happened | Caller receives | Worth retrying? | Counts against the breaker? |
 |---|---|---|---|
 | Request is not valid | 400 `bad_request` | No | No |
 | Request asks for streaming | 400 `streaming_not_supported` | No | No |
+| Any other path or method | 404 `unsupported_path` | No | No |
 | Body too large | 413 `too_large` | No | No |
+| Too many requests at once for the laptop's safety | 503 `safety_limit` | Yes | No |
+| AEGIS is stopping | 503 `stopping` | Yes | No |
 | Needs more tokens than could ever be free | 413 `exceeds_token_limit` | No | No |
 | Repeated tool calls | 429 `loop_detected` | No | No |
 | Run budget used up | 429 `run_budget` | No | No |
@@ -283,10 +291,11 @@ Refusals are JSON with a machine-readable `reason`. Final refusals also carry `x
 | Deadline passed during the call | 504 `deadline` | No | No, the app chose the deadline |
 | Client left | Nothing, logged as `client_left` | - | **No** |
 | Provider said 429 | The provider's answer, after any retry | Yes | No, it pauses new starts instead |
-| Provider said 400, 401, 403 or 404 | The provider's answer | No | No |
+| Provider said anything else, such as 400, 401, 403, 404 or 413 | The provider's answer | Unchanged | No |
 | Provider said 500, 502, 503 or 504 | The provider's answer, after any retry | Yes | **Yes** |
-| Could not connect, or connection dropped | 502 `provider_unreachable` | Yes | **Yes** |
-| Provider silent past AEGIS's own time limit *(start: 60 s)* | 504 `provider_timeout` | No | **Yes** |
+| Could not connect, or connection dropped before the whole answer arrived | 502 `provider_unreachable` | Yes | **Yes** |
+| The whole call took longer than AEGIS's own time limit *(start: 60 s)* | 504 `provider_timeout` | No | **Yes** |
+| Provider's answer larger than the limit | 502 `provider_answer_too_large` | No | No |
 
 A cancelled test request counts as neither success nor failure. Its place passes to the next one.
 
@@ -307,7 +316,7 @@ Unlabelled requests count as `interactive`, so changing the base URL never slows
 - The batch job uses `http://127.0.0.1:8080/t/reports/v1`.
 - The settings say that tenant `reports` is `batch`.
 
-Most apps already let you set the base URL, so this needs no code change. A header still wins if both are present. Giving each tenant its own key would also work, but AEGIS would then have to manage keys.
+Most apps already let you set the base URL, so this needs no code change. A header still wins if both are present: if the tenant comes from a header, that tenant's priority applies. A priority from the settings file counts as a label. Giving each tenant its own key would also work, but AEGIS would then have to manage keys.
 
 ## 6. Checks by hand
 
@@ -366,11 +375,14 @@ Each decision package also has small tests with a hand-moved clock. The examples
 
 - The load generator marks retries the way the OpenAI SDK does, in every run, and respects `Retry-After`. Otherwise refused batch workers would hit the 5,000 cap.
 - Its batch requests set `max_tokens`. Some chat requests leave it out, as real apps do.
+- A comparison run in which AEGIS answered `safety_limit` even once is not valid and is not used.
 - Its retries send exactly the same body. The request ID that the simulated provider counts goes in a header.
 - Its agent conversations stay under 5,500 tokens including the answer, or AEGIS would refuse them for size.
 
 ## 8. Known limits
 
+- One provider call may take 60 s in all, waiting and answer together. Slow models may need a higher value. It is a setting. A longer deadline, such as 300 s for batch, does not extend a single call.
+- If an app accepts compressed answers, the provider may send one, and AEGIS would have to unpack it to read the token usage. Settle this in Phase 3, Session 3.
 - One AEGIS process. Budgets and queues are kept in memory and are lost on restart.
 - `POST /v1/chat/completions` is the one supported call. Others get 404.
 - No streaming for now.

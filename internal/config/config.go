@@ -1,0 +1,195 @@
+// Package config holds AEGIS's settings, their defaults and their checks.
+// It never holds a provider key: AEGIS passes on the key each app sends.
+package config
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/url"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Priority says how urgent a request is.
+type Priority string
+
+const (
+	Interactive Priority = "interactive"
+	Agent       Priority = "agent"
+	Batch       Priority = "batch"
+)
+
+// Valid reports whether p is one of the three known priorities.
+func (p Priority) Valid() bool { return p == Interactive || p == Agent || p == Batch }
+
+// Duration is a length of time written as text, such as "30s" or "2m".
+type Duration time.Duration
+
+// UnmarshalText is called by the JSON package to read a Duration.
+func (d *Duration) UnmarshalText(text []byte) error {
+	v, err := time.ParseDuration(string(text))
+	if err != nil {
+		return fmt.Errorf("%q is not a length of time such as \"30s\" or \"2m\"", text)
+	}
+	*d = Duration(v)
+	return nil
+}
+
+// Tenant holds the settings of one tenant.
+type Tenant struct {
+	Priority Priority `json:"priority"`
+}
+
+// Deadlines are used when the app does not send its own.
+type Deadlines struct {
+	Interactive Duration `json:"interactive"`
+	Agent       Duration `json:"agent"`
+	Batch       Duration `json:"batch"`
+}
+
+// For returns the default deadline of a priority.
+func (d Deadlines) For(p Priority) time.Duration {
+	switch p {
+	case Agent:
+		return time.Duration(d.Agent)
+	case Batch:
+		return time.Duration(d.Batch)
+	default:
+		return time.Duration(d.Interactive)
+	}
+}
+
+// Config is every setting. The names in quotes are the names in the file.
+type Config struct {
+	Port                   int               `json:"port"`
+	ProviderURL            string            `json:"provider_url"`
+	ProviderTimeout        Duration          `json:"provider_timeout"` // for the whole call
+	CancelWhenClientLeaves bool              `json:"cancel_when_client_leaves"`
+	MaxBodyBytes           int64             `json:"max_body_bytes"`
+	MaxAnswerBytes         int64             `json:"max_answer_bytes"`
+	MaxRequestsAtOnce      int               `json:"max_requests_at_once"` // laptop safety stop
+	MaxIdleConnections     int               `json:"max_idle_connections"`
+	IdleConnectionTimeout  Duration          `json:"idle_connection_timeout"`
+	DefaultPriority        Priority          `json:"default_priority"`
+	Deadlines              Deadlines         `json:"deadlines"`
+	Tenants                map[string]Tenant `json:"tenants"`
+}
+
+// Default returns the settings used when the file does not set them.
+func Default() Config {
+	return Config{
+		Port:                   8080,
+		ProviderURL:            "http://127.0.0.1:8090/v1",
+		ProviderTimeout:        Duration(60 * time.Second),
+		CancelWhenClientLeaves: true,
+		MaxBodyBytes:           1 << 20,
+		MaxAnswerBytes:         2 << 20,
+		MaxRequestsAtOnce:      100,
+		MaxIdleConnections:     50,
+		IdleConnectionTimeout:  Duration(30 * time.Second),
+		DefaultPriority:        Interactive,
+		Deadlines: Deadlines{
+			Interactive: Duration(30 * time.Second),
+			Agent:       Duration(2 * time.Minute),
+			Batch:       Duration(5 * time.Minute),
+		},
+	}
+}
+
+// Load reads the settings file at path. An empty path means the defaults.
+func Load(path string) (Config, error) {
+	c := Default()
+	if path == "" {
+		return c, c.Validate()
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return Config{}, fmt.Errorf("reading settings: %w", err)
+	}
+	if err := parse(data, &c); err != nil {
+		return Config{}, fmt.Errorf("settings file %s: %w", path, err)
+	}
+	if err := c.Validate(); err != nil {
+		return Config{}, fmt.Errorf("settings file %s: %w", path, err)
+	}
+	return c, nil
+}
+
+// parse fills c from JSON. Settings that are not in the file keep their value.
+func parse(data []byte, c *Config) error {
+	data = bytes.TrimPrefix(data, []byte("\xef\xbb\xbf")) // some Windows editors add this mark
+	d := json.NewDecoder(bytes.NewReader(data))
+	d.DisallowUnknownFields() // a misspelled setting is an error, not silence
+	if err := d.Decode(c); err != nil {
+		return err
+	}
+	if _, err := d.Token(); !errors.Is(err, io.EOF) {
+		return errors.New("there is extra text after the settings")
+	}
+	return nil
+}
+
+// Validate reports every problem at once.
+func (c Config) Validate() error {
+	var problems []error
+	check := func(ok bool, format string, args ...any) {
+		if !ok {
+			problems = append(problems, fmt.Errorf(format, args...))
+		}
+	}
+	check(c.Port >= 0 && c.Port <= 65535, "port must be from 0 to 65535")
+	if err := c.checkProviderURL(); err != nil {
+		problems = append(problems, err)
+	}
+	check(c.ProviderTimeout > 0, "provider_timeout must be above 0")
+	check(c.MaxBodyBytes > 0 && c.MaxBodyBytes <= 64<<20, "max_body_bytes must be from 1 to 67108864")
+	check(c.MaxAnswerBytes > 0 && c.MaxAnswerBytes <= 64<<20, "max_answer_bytes must be from 1 to 67108864")
+	check(c.MaxRequestsAtOnce > 0 && c.MaxRequestsAtOnce <= 1000, "max_requests_at_once must be from 1 to 1000")
+	check(c.MaxIdleConnections > 0 && c.MaxIdleConnections <= 1000, "max_idle_connections must be from 1 to 1000")
+	check(c.IdleConnectionTimeout > 0, "idle_connection_timeout must be above 0")
+	check(c.DefaultPriority.Valid(), "default_priority must be interactive, agent or batch")
+	check(c.Deadlines.Interactive > 0 && c.Deadlines.Agent > 0 && c.Deadlines.Batch > 0, "every deadline must be above 0")
+	for name, tenant := range c.Tenants {
+		check(ValidTenant(name), "tenant name %q: %s", name, TenantRule)
+		check(tenant.Priority.Valid(), "tenant %q: priority must be interactive, agent or batch", name)
+	}
+	return errors.Join(problems...)
+}
+
+func (c Config) checkProviderURL() error {
+	// The address itself is left out of these messages, in case someone put a
+	// password in it.
+	u, err := url.Parse(c.ProviderURL)
+	if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return errors.New("provider_url must be an address such as https://api.example.com/v1")
+	}
+	if u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return errors.New("provider_url must not contain a user name, password, ? or #")
+	}
+	local := u.Hostname() == "localhost" || net.ParseIP(u.Hostname()).IsLoopback()
+	if u.Scheme == "http" && !local {
+		return errors.New("provider_url must use https, because keys would travel unprotected (http is allowed on this machine)")
+	}
+	if local && u.Port() == strconv.Itoa(c.Port) {
+		return errors.New("provider_url points back at AEGIS itself")
+	}
+	return nil
+}
+
+// TenantRule explains ValidTenant.
+const TenantRule = "use 1 to 64 letters, digits, dots, dashes or underscores"
+
+// ValidTenant reports whether name can be a tenant name.
+func ValidTenant(name string) bool {
+	if name == "" || len(name) > 64 {
+		return false
+	}
+	allowed := "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-"
+	return strings.Trim(name, allowed) == ""
+}

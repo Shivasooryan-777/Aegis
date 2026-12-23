@@ -1,0 +1,20 @@
+{
+  "port": 8080,
+  "provider_url": "http://127.0.0.1:8090/v1",
+  "provider_timeout": "60s",
+  "cancel_when_client_leaves": true,
+  "max_body_bytes": 1048576,
+  "max_answer_bytes": 2097152,
+  "max_requests_at_once": 100,
+  "max_idle_connections": 50,
+  "idle_connection_timeout": "30s",
+  "default_priority": "interactive",
+  "deadlines": {
+    "interactive": "30s",
+    "agent": "2m",
+    "batch": "5m"
+  },
+  "tenants": {
+    "reports": { "priority": "batch" }
+  }
+}
