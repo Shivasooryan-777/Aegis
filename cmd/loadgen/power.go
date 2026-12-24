@@ -7,18 +7,16 @@ import (
 	"time"
 )
 
-// strict tells whether a run's numbers are reported. Such a run needs the
-// frozen scenario and a laptop that is plugged in: on battery Windows may slow
-// the processor down.
-func strict(purpose string) bool {
-	return purpose == "baseline" || purpose == "comparison" || purpose == "full-trial"
-}
+// needsPower tells whether a run's results are only used if the laptop was
+// plugged in. On battery Windows may slow the processor down. A trial may run
+// on battery, with a warning, and its result file says so.
+func needsPower(purpose string) bool { return purpose == "baseline" || purpose == "comparison" }
 
 func checkPower(purpose, power string, out io.Writer) error {
 	if power == "yes" {
 		return nil
 	}
-	if strict(purpose) {
+	if needsPower(purpose) {
 		return fmt.Errorf("a %s run needs the laptop to be plugged in (plugged in: %s)", purpose, power)
 	}
 	fmt.Fprintf(out, "warning: the laptop is not known to be plugged in (plugged in: %s)\n", power)

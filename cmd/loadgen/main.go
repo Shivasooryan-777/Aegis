@@ -151,7 +151,7 @@ func (o *options) check() error {
 
 // checkFrozen refuses to measure results with a load that is not the frozen one.
 func checkFrozen(purpose, hash string) error {
-	if strict(purpose) && hash != frozenHash {
+	if (needsPower(purpose) || purpose == "full-trial") && hash != frozenHash {
 		return fmt.Errorf("a %s run needs the frozen scenario: the file's hash is %s, the frozen one is %s", purpose, hash, frozenHash)
 	}
 	return nil
@@ -237,7 +237,7 @@ func (r *Result) judge(stopped error, totals Totals, seed uint64, started int64)
 		fmt.Sprintf("%d attempts were sent but the provider counted %d", r.AttemptsSent, totals.All.Arrivals))
 	add(totals.InProgress > 0, "the provider was still working 5 s after the run")
 	add(totals.Seed != seed || totals.StartedNanos != started, "the provider was restarted or reset during the run")
-	add(strict(r.Purpose) && r.PowerDuring != "yes",
+	add(needsPower(r.Purpose) && r.PowerDuring != "yes",
 		fmt.Sprintf("the laptop was not known to be plugged in for the whole run (seen: %s)", r.PowerDuring))
 	add(r.Reasons["safety_limit"] > 0, "AEGIS reached its safety limit")
 	add(float64(r.LatestStart) > 0.1, "this program started a chat request more than 0.1 s late")
