@@ -36,7 +36,15 @@ type Tokens interface {
 	Return(n int)
 }
 
-// Unlimited always has enough. It stands in until the real budget exists.
+// Settler is a stock that wants to know what a call really used. Tokens that
+// do not implement it simply keep the reservation.
+type Settler interface {
+	// Settle replaces a reservation by the real use, which may be larger. cut
+	// tells that the stock would not go as low as it should have.
+	Settle(now time.Time, reserved, used int) (cut bool)
+}
+
+// Unlimited always has enough.
 type Unlimited struct{}
 
 func (Unlimited) Take(time.Time, int, int) (bool, time.Duration) { return true, 0 }
@@ -70,6 +78,7 @@ var (
 	ErrPushedOut = fmt.Errorf("pushed out for a tenant with fewer requests: %w", ErrFull)
 	ErrLeft      = errors.New("the client left before its call started")
 	ErrStopped   = errors.New("the scheduler has stopped")
+	ErrDeadline  = errors.New("the deadline passed before the call started")
 )
 
 // Turn says why a request went next.
@@ -93,19 +102,38 @@ const (
 // Ticket is one request. While it is granted or running it holds a place.
 type Ticket struct {
 	Request
-	s       *Scheduler
-	arrived time.Time
-	ready   chan struct{} // closed when the waiting is over
-	state   state
-	pushed  bool // out of the line, for another tenant
-	turn    Turn
-	started time.Time
-	before  memory    // what to go back to if the turn is never used
-	early   time.Time // the early turn it used up, if any
+	s        *Scheduler
+	deadline time.Time // after it the request is not started; zero means none
+	arrived  time.Time
+	ready    chan struct{} // closed when the waiting is over
+	state    state
+	pushed   bool // out of the line, for another tenant
+	expired  bool // out of the line, because of its deadline
+	turn     Turn
+	started  time.Time
+	before   memory    // what to go back to if the turn is never used
+	early    time.Time // the early turn it used up, if any
+	blocked  Blocked   // until its turn: the totals on arrival. After it: its own wait
 }
 
 // Turn says why this request went next.
 func (t *Ticket) Turn() Turn { return t.turn }
+
+// Blocked says what held up the front of the line, and for how long.
+type Blocked struct{ Place, Tokens, Pause time.Duration }
+
+// Blocked splits up the time this request waited.
+func (t *Ticket) Blocked() Blocked { return t.blocked }
+
+// blocker is what holds up the front of the line at this moment.
+type blocker int
+
+const (
+	nothing blocker = iota
+	byPlace         // no place that it may use is free
+	byTokens
+	byPause // the provider said that there were too many requests
+)
 
 // memory is what the scheduler remembers about earlier starts.
 type memory struct {
@@ -131,6 +159,10 @@ type Scheduler struct {
 	memory    memory
 	early     [classes]time.Time // when a class was given an early turn; zero if it has none
 	earlyUsed [classes]bool      // no other early turn until a client stays to the end
+	paused    time.Time          // nothing starts before this moment
+	blocker   blocker
+	tallied   time.Time // blocked counts up to this moment
+	blocked   Blocked   // totals since the start
 	stopAlarm func() bool
 	ended     bool          // whether average has a value yet
 	average   time.Duration // how long places have been held lately
@@ -158,15 +190,21 @@ func New(set Settings, now func() time.Time) (*Scheduler, error) {
 	if set.After == nil {
 		set.After = func(d time.Duration, f func()) func() bool { return time.AfterFunc(d, f).Stop }
 	}
-	return &Scheduler{set: set, now: now, stopAlarm: func() bool { return false }}, nil
+	return &Scheduler{set: set, now: now, tallied: now(), stopAlarm: func() bool { return false }}, nil
 }
 
 // Admit waits for a place. On success the caller must Release the ticket when
 // its call has ended. ctx is the client's: once it is cancelled the request is
 // taken out of its line. The time spent waiting is returned in every case.
 func (s *Scheduler) Admit(ctx context.Context, q Request) (*Ticket, time.Duration, error) {
+	return s.AdmitBefore(ctx, q, time.Time{})
+}
+
+// AdmitBefore is Admit with a deadline. If the request has not started by then
+// it is taken out of its line.
+func (s *Scheduler) AdmitBefore(ctx context.Context, q Request, deadline time.Time) (*Ticket, time.Duration, error) {
 	begun := s.now()
-	t, err := s.add(q)
+	t, err := s.addBefore(q, deadline)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -185,13 +223,17 @@ func (s *Scheduler) Admit(ctx context.Context, q Request) (*Ticket, time.Duratio
 }
 
 // add puts a new request in line. It gets a place at once if it may start.
-func (s *Scheduler) add(q Request) (*Ticket, error) {
+func (s *Scheduler) add(q Request) (*Ticket, error) { return s.addBefore(q, time.Time{}) }
+
+func (s *Scheduler) addBefore(q Request, deadline time.Time) (*Ticket, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.stopped {
 		return nil, ErrStopped
 	}
-	t := &Ticket{Request: q, s: s, arrived: s.now(), ready: make(chan struct{})}
+	t := &Ticket{Request: q, s: s, deadline: deadline, arrived: s.now(), ready: make(chan struct{})}
+	s.tally(t.arrived)
+	t.blocked = s.blocked
 	s.lines[q.Class] = append(s.lines[q.Class], t)
 	if !slices.Contains(s.tenants[q.Class], q.Tenant) {
 		s.tenants[q.Class] = append(s.tenants[q.Class], q.Tenant)
@@ -261,6 +303,8 @@ func (s *Scheduler) confirm(ctx context.Context, t *Ticket) error {
 		err = ErrPushedOut
 	case s.stopped:
 		err = ErrStopped
+	case t.expired || t.late(s.now()): // even if it has just been given its turn
+		err = ErrDeadline
 	default:
 		t.state = running // the wait ended, and not for another reason: it has a place
 		t.before = memory{}
@@ -310,30 +354,53 @@ const (
 	ClientLeftAndFailed               // the provider failed too, or refused the call
 )
 
+// Result is what the scheduler needs to know when a call has ended.
+type Result struct {
+	Ending  Ending
+	NotSent bool          // the call never left, so everything is given back
+	Settled bool          // Used is known; otherwise the reservation is kept
+	Used    int           // tokens
+	Pause   time.Duration // the provider asked for this pause; 0 means none
+}
+
 // Release gives the place back after a call whose client stayed.
 func (t *Ticket) Release() { t.End(ClientStayed) }
 
-// End gives the place back and starts the next request. Calling it again does
-// nothing.
+// End gives the place back and keeps the reserved tokens.
+func (t *Ticket) End(how Ending) { t.Finish(Result{Ending: how}) }
+
+// Finish gives the place back, settles the tokens and starts the next request,
+// all in one step. Calling it again does nothing, so nothing is settled twice.
+// cut is what Settle said.
 //
 // A call whose client left finished nothing, but its start has set back the
 // clock of its class. So the class gets an early turn: its next request counts
 // as overdue at once. That happens once in a row, and never when the provider
 // is struggling.
-func (t *Ticket) End(how Ending) {
+func (t *Ticket) Finish(r Result) (cut bool) {
 	s := t.s
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if t.state != running {
-		return
+		return false
 	}
 	t.state = done
 	s.free(t)
 	now := s.now()
+	settler, settles := s.set.Tokens.(Settler)
 	switch {
-	case how == ClientStayed:
+	case r.NotSent:
+		s.set.Tokens.Return(t.Tokens)
+	case r.Settled && settles:
+		cut = settler.Settle(now, t.Tokens, r.Used)
+	}
+	if until := now.Add(r.Pause); r.Pause > 0 && until.After(s.paused) {
+		s.paused = until // a pause can get longer, never shorter
+	}
+	switch {
+	case r.Ending == ClientStayed:
 		s.earlyUsed[t.Class] = false
-	case how == ClientLeft && t.Class != Interactive && !s.earlyUsed[t.Class]:
+	case r.Ending == ClientLeft && t.Class != Interactive && !s.earlyUsed[t.Class]:
 		s.early[t.Class], s.earlyUsed[t.Class] = now, true
 	}
 	held := now.Sub(t.started)
@@ -342,6 +409,51 @@ func (t *Ticket) End(how Ending) {
 	}
 	s.average, s.ended = held, true
 	s.startNext()
+	return cut
+}
+
+// late tells whether the deadline has passed.
+func (t *Ticket) late(now time.Time) bool { return !t.deadline.IsZero() && !now.Before(t.deadline) }
+
+// expire takes the requests out of line whose deadline has passed. Otherwise
+// one that waits for tokens could hold up the others for nothing.
+func (s *Scheduler) expire(now time.Time) {
+	for _, line := range s.lines {
+		for _, t := range slices.Clone(line) {
+			if t.late(now) {
+				s.remove(t)
+				t.state, t.expired = done, true
+				close(t.ready)
+			}
+		}
+	}
+}
+
+// tally adds the time since the last look to whatever was holding up the line.
+func (s *Scheduler) tally(now time.Time) {
+	d := now.Sub(s.tallied)
+	s.tallied = now
+	switch s.blocker {
+	case byPlace:
+		s.blocked.Place += d
+	case byTokens:
+		s.blocked.Tokens += d
+	case byPause:
+		s.blocked.Pause += d
+	}
+}
+
+// nextBlocker says what holds up the front of the line from now on.
+func (s *Scheduler) nextBlocker(now time.Time, tokenWait time.Duration) blocker {
+	switch {
+	case len(s.lines[Interactive])+len(s.lines[Agent])+len(s.lines[Batch]) == 0:
+		return nothing
+	case now.Before(s.paused):
+		return byPause
+	case tokenWait >= 0:
+		return byTokens
+	}
+	return byPlace
 }
 
 // startNext starts every request that may start now, and sets the alarm for the
@@ -354,8 +466,10 @@ func (s *Scheduler) startNext() {
 		return
 	}
 	now := s.now()
+	s.tally(now)
+	s.expire(now)
 	tokenWait := time.Duration(-1) // nobody is waiting for tokens
-	for s.inUse < s.set.Places {
+	for s.inUse < s.set.Places && !now.Before(s.paused) {
 		t, turn := s.choose(now)
 		if t == nil {
 			break
@@ -372,6 +486,7 @@ func (s *Scheduler) startNext() {
 		}
 		s.grant(t, turn, now)
 	}
+	s.blocker = s.nextBlocker(now, tokenWait)
 	s.setAlarm(now, tokenWait)
 }
 
@@ -451,6 +566,7 @@ func (s *Scheduler) grant(t *Ticket, turn Turn, now time.Time) {
 		s.tenants[t.Class] = append(slices.Delete(row, 0, 1), t.Tenant)
 	}
 	t.state, t.turn, t.started = granted, turn, now
+	t.blocked = Blocked{s.blocked.Place - t.blocked.Place, s.blocked.Tokens - t.blocked.Tokens, s.blocked.Pause - t.blocked.Pause}
 	s.inUse++
 	m := &s.memory
 	m.latest, m.latestOf[t.Class], m.lastStart[t.Class] = t, t, now
@@ -472,18 +588,35 @@ func (s *Scheduler) grant(t *Ticket, turn Turn, now time.Time) {
 	close(t.ready) // "your turn"
 }
 
-// setAlarm makes the scheduler look again when there will be enough tokens or
-// when a class becomes overdue, whichever comes sooner. Without a free place
-// there is nothing to wake up for: the end of a call starts the next one.
+// setAlarm makes the scheduler look again at the next moment that matters: there
+// are enough tokens, a pause is over, a class becomes overdue or a deadline
+// passes. Without a free place only deadlines matter: the end of a call starts
+// the next one.
 func (s *Scheduler) setAlarm(now time.Time, tokenWait time.Duration) {
-	if s.inUse >= s.set.Places {
-		return
+	next := time.Duration(-1)
+	sooner := func(d time.Duration) {
+		if d >= 0 && (next < 0 || d < next) {
+			next = d
+		}
 	}
-	next := tokenWait
-	for _, class := range []Class{Agent, Batch} {
-		since, counts := s.waitingSince(class)
-		if left := s.set.Overdue - now.Sub(since); counts && left > 0 && (next < 0 || left < next) {
-			next = left
+	waiting := s.blocker != nothing
+	switch {
+	case s.inUse >= s.set.Places || !waiting:
+	case now.Before(s.paused):
+		sooner(s.paused.Sub(now))
+	default:
+		sooner(tokenWait)
+		for _, class := range []Class{Agent, Batch} {
+			if since, counts := s.waitingSince(class); counts && now.Sub(since) < s.set.Overdue {
+				sooner(s.set.Overdue - now.Sub(since))
+			}
+		}
+	}
+	for _, line := range s.lines {
+		for _, t := range line {
+			if !t.deadline.IsZero() {
+				sooner(max(t.deadline.Sub(now), 0))
+			}
 		}
 	}
 	if next < 0 {
@@ -491,6 +624,7 @@ func (s *Scheduler) setAlarm(now time.Time, tokenWait time.Duration) {
 	}
 	// Rounded up, and never 0: an alarm that rings a little early finds a small
 	// rest and waits for that, and cannot ring again and again without a pause.
+	next = min(next, 24*time.Hour) // also keeps the sum below from overflowing
 	next = max((next + time.Millisecond - 1).Truncate(time.Millisecond), time.Millisecond)
 	s.stopAlarm = s.set.After(next, s.ring)
 }

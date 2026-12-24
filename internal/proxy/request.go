@@ -30,7 +30,7 @@ type Request struct {
 	Priority config.Priority
 	Labelled bool // the app or the settings gave a priority
 	RunID    string
-	Deadline time.Duration // read and checked, not enforced yet
+	Deadline time.Duration // counted from the moment AEGIS begins to handle the request
 }
 
 // route finds the tenant in the path. The app may use /v1/... or /t/<tenant>/v1/...

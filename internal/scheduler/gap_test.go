@@ -54,9 +54,12 @@ const (
 	runs      = 70 // with other random numbers, for each kind of chat
 )
 
-func (g gapCase) run(t *testing.T, seed uint64, kind chatKind) gapResult {
+func (g gapCase) run(t *testing.T, seed uint64, kind chatKind, real bool) gapResult {
 	random := rand.New(rand.NewPCG(seed, 1))
 	b := newTable(t, 0, nil) // the tank starts empty
+	if real {
+		b, _ = realTable(t, 0, nil)
+	}
 	zero := b.clock.now
 	result := gapResult{seed: seed, chat: kind}
 	var steps []string
@@ -106,10 +109,14 @@ func (g gapCase) run(t *testing.T, seed uint64, kind chatKind) gapResult {
 			}
 			var length time.Duration
 			then := func() {}
-			ending := ClientStayed
+			end := Result{Settled: true} // Used is what the call really needs
 			switch ticket.Class {
 			case Interactive:
 				length = between(1, 2) // 50 to 150 tokens
+				end.Used = min(ticket.Tokens, 300) + int((length-500*time.Millisecond).Seconds()*100)
+				if kind != largeChat {
+					end.Used = ticket.Tokens
+				}
 				if kind == bunchedChat {
 					length = 2 * time.Second
 				}
@@ -117,21 +124,23 @@ func (g gapCase) run(t *testing.T, seed uint64, kind chatKind) gapResult {
 				result.chatWaits = append(result.chatWaits, ticket.started.Sub(ticket.arrived))
 			case Agent:
 				length = between(0.8, 1.3) // 30 to 80 tokens
+				end.Used = ticket.Tokens - 100 + int((length-500*time.Millisecond).Seconds()*100)
 				then = addAgent
 				note("agent request starts (%s)", ticket.turn)
 				result.others++
 			case Batch:
 				batchStarts++
 				length = 4500 * time.Millisecond // 400 tokens
+				end.Used = ticket.Tokens
 				then = func() { note("batch request finishes"); finished(); addBatch() }
 				note("batch request starts (%s)", ticket.turn)
 				if g.leaves && batchStarts%2 == 0 {
 					length = between(0.5, 4)
-					ending = ClientLeft
+					end = Result{Ending: ClientLeft} // keeps its reservation
 					then = func() { note("its client leaves"); addBatch() }
 				}
 			}
-			b.clock.After(length, func() { ticket.End(ending); then() })
+			b.clock.After(length, func() { ticket.Finish(end); then() })
 		}
 		b.order = b.order[:copy(b.order, notDone(b.order))]
 		if !b.clock.next(b.clock.now.Add(time.Hour)) {
@@ -165,14 +174,19 @@ var gapCases = []gapCase{
 	{"batch clients leave, agent requests of 5,500 tokens, 26 batch workers", 5500, 26, true},
 }
 
-func TestBatchGap(t *testing.T) {
+func TestBatchGap(t *testing.T) { testBatchGap(t, false) }
+
+// The same with the real budget, which settles what each call really used.
+func TestBatchGapWithBudget(t *testing.T) { testBatchGap(t, true) }
+
+func testBatchGap(t *testing.T, real bool) {
 	for _, g := range gapCases {
 		t.Run(g.name, func(t *testing.T) {
 			var worst gapResult
 			var waits []time.Duration
 			for seed := range uint64(runs) {
 				for kind := range chatKinds {
-					r := g.run(t, seed, kind)
+					r := g.run(t, seed, kind, real)
 					waits = append(waits, r.chatWaits...)
 					if r.longest > worst.longest {
 						worst = r

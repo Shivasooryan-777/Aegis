@@ -1,19 +1,22 @@
 // Package proxy receives requests from apps and passes them to the provider.
 //
-// Requests wait in a bounded queue for their turn, by priority and tenant.
-// There are no budgets, run guard, retries or breaker yet.
+// Requests wait in a bounded queue for their turn, by priority and tenant, and
+// for enough tokens. There is no run guard, retries or breaker yet.
 package proxy
 
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
+	"os"
 	"sync/atomic"
 	"time"
 
+	"github.com/Shivasooryan-777/Aegis/internal/budget"
 	"github.com/Shivasooryan-777/Aegis/internal/config"
 	"github.com/Shivasooryan-777/Aegis/internal/scheduler"
 )
@@ -31,6 +34,7 @@ type Server struct {
 	transport *http.Transport
 	sender    http.RoundTripper // the transport, unless a test replaces it
 	queue     *scheduler.Scheduler
+	budget    *budget.Budget // the queue uses it, under the queue's lock
 	replyTime time.Duration
 	calls     context.Context // cancelled when AEGIS stops
 	atOnce    atomic.Int64
@@ -42,6 +46,14 @@ func New(calls context.Context, cfg config.Config, log *slog.Logger) (*Server, e
 	if err != nil {
 		return nil, err
 	}
+	limits, err := budget.New(budget.Settings{
+		TokensPerMinute: cfg.TokensPerMinute, TokenStock: cfg.TokenStock,
+		RequestsPerMinute: cfg.RequestsPerMinute, RequestStock: cfg.RequestStock,
+		MarginPercent: cfg.LimitMarginPercent, StartPercent: cfg.StartStockPercent,
+	}, time.Now())
+	if err != nil {
+		return nil, err
+	}
 	queue, err := scheduler.New(scheduler.Settings{
 		Places:     cfg.MaxCallsAtOnce,
 		KeptPlaces: cfg.PlacesKeptForChat,
@@ -49,14 +61,14 @@ func New(calls context.Context, cfg config.Config, log *slog.Logger) (*Server, e
 		Overdue:    time.Duration(cfg.OverdueAfter),
 		AgentShare: cfg.AgentStartsPerBatch,
 		KeptTokens: cfg.TokensKeptForChat,
-		Tokens:     scheduler.Unlimited{}, // until the token budget exists
+		Tokens:     limits,
 	}, time.Now)
 	if err != nil {
 		return nil, err
 	}
 	transport := newTransport(cfg)
 	return &Server{cfg: cfg, log: log, target: target, transport: transport, sender: transport,
-		queue: queue, replyTime: replyTimeout, calls: calls}, nil
+		queue: queue, budget: limits, replyTime: replyTimeout, calls: calls}, nil
 }
 
 // StopQueue answers every waiting request and starts no new calls. Calls that
@@ -70,21 +82,30 @@ func (s *Server) Close() { s.transport.CloseIdleConnections() }
 type result struct {
 	request        Request
 	reason         string
-	status         int            // sent to the app; 0 if it left
-	providerStatus int            // 0 if there was no answer
-	call           string         // what happened to the provider call
-	waited         time.Duration  // in the queue
-	turn           scheduler.Turn // why it went next; empty if it never did
-	pushedOut      bool           // of a full line, for another tenant
-	cutOff         bool           // the reply could not be written completely
-	crashedAt      string         // function and line, if AEGIS crashed
+	status         int               // sent to the app; 0 if it left
+	providerStatus int               // 0 if there was no answer
+	call           string            // what happened to the provider call
+	waited         time.Duration     // in the queue
+	turn           scheduler.Turn    // why it went next; empty if it never did
+	pushedOut      bool              // of a full line, for another tenant
+	blocked        scheduler.Blocked // what it waited for, if it had a turn
+	deadline       time.Time
+	slowBody       bool          // the request did not arrive in time
+	reserved       int           // tokens
+	used           int           // as the provider reported
+	settled        string        // what happened to the reservation
+	usageCut       bool          // the usage was too large to believe or to pay back
+	sent           bool          // the call may have reached the provider
+	pause          time.Duration // that the provider asked for
+	cutOff         bool          // the reply could not be written completely
+	crashedAt      string        // function and line, if AEGIS crashed
 }
 
 // ServeHTTP handles one request. Go runs it in a new goroutine each time.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 	reply := &trackedWriter{ResponseWriter: w}
-	res := result{call: "not_sent"}
+	res := result{call: "not_sent", deadline: start}
 	// This runs when handle ends, and also when it crashes. recover stops the
 	// crash here, so Go's own server never prints its text, which could hold a
 	// key or part of a prompt.
@@ -106,8 +127,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) logResult(res *result, start time.Time) {
 	level := slog.LevelInfo
-	if res.reason == reasonSafety || res.crashedAt != "" {
+	switch {
+	case res.reason == reasonSafety || res.crashedAt != "":
 		level = slog.LevelError
+	case res.usageCut || res.settled == settledUnreadable:
+		level = slog.LevelWarn
 	}
 	// Requests refused before their labels were read are not "unlabelled".
 	labelsRead := res.request.Tenant != ""
@@ -118,6 +142,14 @@ func (s *Server) logResult(res *result, start time.Time) {
 		slog.Int("status", res.status),
 		slog.Int64("time_ms", time.Since(start).Milliseconds()),
 		slog.Int64("wait_ms", res.waited.Milliseconds()),
+		slog.Int64("wait_for_place_ms", res.blocked.Place.Milliseconds()),
+		slog.Int64("wait_for_tokens_ms", res.blocked.Tokens.Milliseconds()),
+		slog.Int64("wait_for_pause_ms", res.blocked.Pause.Milliseconds()),
+		slog.Int("tokens_reserved", res.reserved),
+		slog.Int("tokens_used", res.used),
+		slog.String("reservation", res.settled),
+		slog.Bool("usage_cut", res.usageCut),
+		slog.Int64("provider_pause_ms", res.pause.Milliseconds()),
 		slog.String("turn", string(res.turn)),
 		slog.Bool("pushed_out", res.pushedOut),
 		slog.String("tenant", res.request.Tenant),
@@ -162,9 +194,10 @@ func (s *Server) handle(w *trackedWriter, r *http.Request, res *result) {
 		return
 	}
 	res.request = labels
+	res.deadline = res.deadline.Add(labels.Deadline) // it held the time of arrival
 
-	body, no := s.readBody(w, r)
-	if r.Context().Err() != nil {
+	body, no := s.readBody(w, r, res)
+	if r.Context().Err() != nil && !res.slowBody {
 		res.reason = reasonClientLeft
 		return
 	}
@@ -209,8 +242,8 @@ var classes = map[config.Priority]scheduler.Class{
 func (s *Server) waitAndCall(r *http.Request, body []byte, res *result) (*answer, *refusal) {
 	// Waiting always follows the client's own signal, even when the setting
 	// for cancelling calls is off.
-	ticket, waited, err := s.queue.Admit(r.Context(), scheduler.Request{
-		Class: classes[res.request.Priority], Tenant: res.request.Tenant})
+	ticket, waited, err := s.queue.AdmitBefore(r.Context(), scheduler.Request{
+		Class: classes[res.request.Priority], Tenant: res.request.Tenant, Tokens: res.reserved}, res.deadline)
 	res.waited, res.pushedOut = waited, errors.Is(err, scheduler.ErrPushedOut)
 	switch {
 	case errors.Is(err, scheduler.ErrFull):
@@ -218,26 +251,31 @@ func (s *Server) waitAndCall(r *http.Request, body []byte, res *result) (*answer
 			message: "too many requests of this priority are waiting", retry: true, after: s.queue.RetryAfter()}
 	case errors.Is(err, scheduler.ErrStopped):
 		return nil, stopping()
+	case errors.Is(err, scheduler.ErrDeadline):
+		return nil, deadlinePassed()
 	case err != nil:
 		return nil, clientLeft()
 	}
+	var got *answer
 	ending := scheduler.ClientStayed
-	defer func() { ticket.End(ending) }() // also after a crash
-	res.turn = ticket.Turn()
+	defer func() { s.finish(ticket, got, res, ending) }() // also after a crash
+	res.turn, res.blocked = ticket.Turn(), ticket.Blocked()
 	res.call = "crashed" // replaced below, unless the call crashes
-	got, no, call := s.call(r, body)
-	res.call = call
+	var no *refusal
+	got, no, res.call = s.call(r, body, res)
 	if r.Context().Err() != nil {
-		ending = endingWithoutClient(got, call)
+		ending = endingWithoutClient(got, res.call, !time.Now().Before(res.deadline))
 	}
 	return got, no
 }
 
 // endingWithoutClient tells the scheduler whether the provider was all right
 // when a call ended after its client had left. If it was not, AEGIS must not
-// push harder.
-func endingWithoutClient(got *answer, call string) scheduler.Ending {
+// push harder. A call that ran into its own deadline gives no early turn either.
+func endingWithoutClient(got *answer, call string, late bool) scheduler.Ending {
 	switch {
+	case late:
+		return scheduler.ClientLeftAndFailed
 	case call == "cancelled": // by the client leaving, or AEGIS stops anyway
 		return scheduler.ClientLeft
 	case got != nil && got.status != http.StatusTooManyRequests && got.status < 500:
@@ -254,19 +292,29 @@ func clientLeft() *refusal {
 	return &refusal{status: http.StatusBadGateway, reason: reasonClientLeft, message: "the client left"}
 }
 
-func (s *Server) readBody(w *trackedWriter, r *http.Request) ([]byte, *refusal) {
+func (s *Server) readBody(w *trackedWriter, r *http.Request, res *result) ([]byte, *refusal) {
 	// The time limit covers reading the request and no more. If it stayed on,
 	// Go would treat it running out as the client leaving.
 	rc := http.NewResponseController(w)
-	_ = rc.SetReadDeadline(time.Now().Add(bodyTimeout))
+	limit := time.Now().Add(bodyTimeout)
+	if res.deadline.Before(limit) {
+		limit = res.deadline
+	}
+	_ = rc.SetReadDeadline(limit)
 	// It needs Go's own writer, to close the connection of a body too large.
 	limited := http.MaxBytesReader(w.ResponseWriter, r.Body, s.cfg.MaxBodyBytes)
 	body, err := readAll(limited, r.ContentLength, s.cfg.MaxBodyBytes)
 	_ = rc.SetReadDeadline(time.Time{})
+	// Go also cancels the client's signal when this limit is reached, although
+	// the client is still there and should get an answer.
+	res.slowBody = errors.Is(err, os.ErrDeadlineExceeded)
 
 	var tooLarge *http.MaxBytesError
 	if errors.As(err, &tooLarge) {
 		return nil, &refusal{status: http.StatusRequestEntityTooLarge, reason: reasonTooLarge, message: "the request is larger than the limit"}
+	}
+	if err != nil && !time.Now().Before(res.deadline) {
+		return nil, deadlinePassed()
 	}
 	if err != nil {
 		return nil, &refusal{status: http.StatusBadRequest, reason: reasonBadRequest, message: "the request could not be read"}
@@ -278,7 +326,30 @@ func (s *Server) readBody(w *trackedWriter, r *http.Request) ([]byte, *refusal) 
 		}
 		return nil, &refusal{status: http.StatusBadRequest, reason: reason, message: err.Error()}
 	}
-	return body, nil
+	res.reserved, err = estimate(body, s.cfg.DefaultAnswerTokens)
+	if err != nil {
+		return nil, &refusal{status: http.StatusBadRequest, reason: reasonBadRequest, message: err.Error()}
+	}
+	return body, s.tooManyTokens(res)
+}
+
+// tooManyTokens refuses a request that could never fit. It would only wait for
+// its deadline, and hold up the others meanwhile.
+func (s *Server) tooManyTokens(res *result) *refusal {
+	keep := s.cfg.TokensKeptForChat
+	if res.request.Priority == config.Interactive {
+		keep = 0
+	}
+	most := s.budget.Largest(keep)
+	if res.reserved <= most {
+		return nil
+	}
+	return &refusal{status: http.StatusRequestEntityTooLarge, reason: reasonTokenLimit, message: fmt.Sprintf(
+		"the request may need %d tokens and at most %d can be free at once; shorten the input or lower max_tokens", res.reserved, most)}
+}
+
+func deadlinePassed() *refusal {
+	return &refusal{status: http.StatusGatewayTimeout, reason: reasonDeadline, message: "the deadline of the request passed"}
 }
 
 // readAll reads the whole body. When the app says how long it is, that much
@@ -298,10 +369,15 @@ func readAll(from io.Reader, length, limit int64) ([]byte, error) {
 
 // call sends the request and returns the answer, or a refusal if there is none.
 // The text says what happened to the call, for the log.
-func (s *Server) call(r *http.Request, body []byte) (*answer, *refusal, string) {
-	// The call gets its own stop signal, with the provider time limit on it.
+func (s *Server) call(r *http.Request, body []byte, res *result) (*answer, *refusal, string) {
+	// The call gets its own stop signal, which fires by itself at the provider
+	// time limit or the request's deadline, whichever comes sooner.
 	// It is not tied to the client yet.
-	ctx, cancel := context.WithTimeout(s.calls, time.Duration(s.cfg.ProviderTimeout))
+	end, byDeadline := time.Now().Add(time.Duration(s.cfg.ProviderTimeout)), false
+	if !res.deadline.After(end) {
+		end, byDeadline = res.deadline, true
+	}
+	ctx, cancel := context.WithDeadline(s.calls, end)
 	defer cancel()
 	if s.cfg.CancelWhenClientLeaves {
 		// When the client's signal fires, run cancel.
@@ -309,7 +385,7 @@ func (s *Server) call(r *http.Request, body []byte) (*answer, *refusal, string) 
 		defer unlink()
 	}
 
-	got, err := s.send(ctx, r, body)
+	got, err := s.send(ctx, r, body, res)
 	switch {
 	case err == nil:
 		return got, nil, "finished"
@@ -317,6 +393,8 @@ func (s *Server) call(r *http.Request, body []byte) (*answer, *refusal, string) 
 		return nil, stopping(), "cancelled"
 	case errors.Is(err, errAnswerTooLarge):
 		return nil, &refusal{status: http.StatusBadGateway, reason: reasonAnswerTooBig, message: "the provider's answer is larger than the limit"}, "answer_too_large"
+	case errors.Is(ctx.Err(), context.DeadlineExceeded) && byDeadline:
+		return nil, deadlinePassed(), "deadline"
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
 		return nil, &refusal{status: http.StatusGatewayTimeout, reason: reasonTimeout, message: "the provider did not answer within the time limit"}, "timed_out"
 	case ctx.Err() != nil:

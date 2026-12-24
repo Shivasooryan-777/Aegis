@@ -75,8 +75,11 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, grace time.Du
 		MaxHeaderBytes:    64 << 10,
 		ErrorLog:          slog.NewLogLogger(log.Handler(), slog.LevelWarn),
 	}
+	if cfg.TokensPerMinute == 0 {
+		log.Warn("the token budget is off: tokens_per_minute is 0")
+	}
 	log.Info("aegis started", "address", listener.Addr().String(), "cancel_when_client_leaves", cfg.CancelWhenClientLeaves,
-		"max_calls_at_once", cfg.MaxCallsAtOnce, "places_kept_for_chat", cfg.PlacesKeptForChat, "memory_limit_mib", debug.SetMemoryLimit(-1)>>20)
+		"max_calls_at_once", cfg.MaxCallsAtOnce, "places_kept_for_chat", cfg.PlacesKeptForChat, "tokens_per_minute", cfg.TokensPerMinute, "memory_limit_mib", debug.SetMemoryLimit(-1)>>20)
 
 	failed := make(chan error, 1)
 	go func() { failed <- srv.Serve(listener) }()

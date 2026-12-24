@@ -62,6 +62,7 @@ type runner struct {
 	mostBusy int
 	agentEnd map[string]string
 	lag      float64 // the latest that a chat request was started
+	left     []leave
 }
 
 // turnTry says which turn of an agent a request was, and which try at it.
@@ -228,7 +229,7 @@ func (r *runner) runAgent(ctx context.Context, a Agent, st *agentState) {
 func (r *runner) do(ctx context.Context, q Request) ending {
 	for retry := 0; ; retry++ {
 		if ctx.Err() != nil {
-			return ending{how: howStopped(ctx), tries: retry}
+			return r.stopped(ctx, q, ending{tries: retry}, false)
 		}
 		if !r.countAttempt() {
 			return ending{how: endUnfinished, tries: retry}
@@ -245,8 +246,7 @@ func (r *runner) do(ctx context.Context, q Request) ending {
 			e.how = endAnswered
 			return e
 		case ctx.Err() != nil:
-			e.how, e.status, e.noRetry = howStopped(ctx), 0, false
-			return e
+			return r.stopped(ctx, q, ending{tries: retry + 1}, true)
 		case got.Status == 429 || got.Status == 503 || got.Status == 504:
 			e.how = endRefused
 		default:
@@ -261,6 +261,15 @@ func (r *runner) do(ctx context.Context, q Request) ending {
 		}
 		r.sleep(ctx, r.wait(q.ID, retry, got.RetryAfter))
 	}
+}
+
+// stopped ends a request whose client left, or that the end of the run cut off.
+func (r *runner) stopped(ctx context.Context, q Request, e ending, waiting bool) ending {
+	e.how = howStopped(ctx)
+	if due, ok := ctx.Deadline(); ok && e.how == endLeft {
+		r.noteLeaving(q, due, waiting)
+	}
+	return e
 }
 
 // worthRetrying follows the OpenAI SDK. A status of 0 is a dropped connection.

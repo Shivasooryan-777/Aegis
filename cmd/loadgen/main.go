@@ -212,6 +212,7 @@ func measureRun(ctx context.Context, o options, s Scenario, hash string, power f
 	res.PeakMemoryMB, res.CPUSeconds = ownUse()
 	res.judge(stopped, totals, o.seed, begun.StartedNanos)
 	res.Measures, err = measure(s, begun.StartedNanos, run.chat, records.Records, totals, run.turns, run.agentEnd)
+	res.Measures.Leaving = seeLeaving(run.left, records.Records, begun.StartedNanos)
 	return res, err
 }
 
@@ -289,4 +290,7 @@ func (r *Result) print(w io.Writer) {
 			a.Name, a.Arrivals, a.Accepted, a.Tokens, a.LastTurn, a.OverBudget, a.AfterLoopLimit, a.Ended)
 	}
 	fmt.Fprintf(w, "batch: %d finished, %d tokens, %.1f%% of the %d left over, longest gap %v\n", m.Batch.Finished, m.Batch.Tokens, m.Batch.Percent, m.Batch.LeftoverRoom, m.Batch.LongestGap)
+	l := m.Leaving
+	fmt.Fprintf(w, "clients that left during a call %v: provider stopped after median %.2f ms, longest %.2f ms, %d over 1 s | in line: %d, %d of them still reached the provider | between tries: %d\n",
+		l.DuringCall, l.Median, l.Longest, l.OverLimit, l.InLine, l.ReachedLater, l.BetweenTries)
 }

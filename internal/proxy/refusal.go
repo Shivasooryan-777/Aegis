@@ -22,6 +22,8 @@ const (
 	reasonStopping      = "stopping"
 	reasonQueueFull     = "queue_full"
 	reasonInternal      = "internal_error"
+	reasonDeadline      = "deadline"
+	reasonTokenLimit    = "exceeds_token_limit"
 	usualRetryAfter     = time.Second
 	refusalErrorType    = "aegis"
 	headerShouldRetry   = "X-Should-Retry"

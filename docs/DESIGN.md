@@ -52,7 +52,7 @@ A package is a folder of Go code with one job. The four that make decisions (`sc
 | `cmd/aegis` | Start the program, load settings, connect the parts, stop cleanly | none | Contain decision rules |
 | `internal/proxy` | Read requests, call each part in order, forward to the provider, write answers | `Server`, `Request` (tenant, priority, run ID, deadline, estimate) | Decide who goes next, log prompts or keys |
 | `internal/scheduler` | Queue, turn order and places in progress | `Scheduler`, `Ticket` (one waiting request), `Class` (`interactive`, `agent`, `batch`) | Know about HTTP, grow without limit |
-| `internal/budget` | Requests and tokens per minute | `Bucket`, `Reservation` | Know about priorities or runs |
+| `internal/budget` | Requests and tokens per minute | `Budget`, `Settings` | Know about priorities or runs |
 | `internal/runguard` | Per-run budgets and loop detection | `Guard`, `Run`, `ToolCall` | Keep the text of tool calls after checking them |
 | `internal/retry` | Retry allowance, waiting time, circuit breaker, and memory of requests that were never sent | `Allowance`, `Breaker`, `Outcome`, `Unsent` | Send anything itself, or see a request body: it is given a hash |
 | `internal/metrics` | Counters and the `/metrics` page | `Registry` | Use tenant or run names as unlimited labels |
@@ -63,7 +63,9 @@ A package is a folder of Go code with one job. The four that make decisions (`sc
 
 AEGIS holds no provider key. It passes on the `Authorization` header it receives and does not store or log it.
 
-**Headers.** AEGIS forwards all request headers except `X-Aegis-*` and the connection-level ones, such as `Connection`, `Keep-Alive`, `Transfer-Encoding` and `Upgrade`. It must never read `X-Mock-*` headers. The test tools use them, and AEGIS must not be able to tell a test from real traffic.
+**Headers.** AEGIS forwards all request headers except `X-Aegis-*` and the connection-level ones, such as `Connection`, `Keep-Alive`, `Transfer-Encoding` and `Upgrade`. One header is changed: if the app sends `Accept-Encoding`, AEGIS sends `Accept-Encoding: identity` instead, which asks for an answer that is not compressed. AEGIS has to read the token usage in it. If the app sends no such header, none is added.
+
+It must never read `X-Mock-*` headers. The test tools use them, and AEGIS must not be able to tell a test from real traffic.
 
 > **Go in plain words: mutex.** A mutex is a lock on shared data. A goroutine takes the lock, makes its change and releases it, so two requests cannot both take the last free place. AEGIS never waits for the network while holding one.
 
@@ -84,10 +86,13 @@ AEGIS holds no provider key. It passes on the `Authorization` header it receives
 - **`Retry-After` for a full line** is the time a call has held its place lately, rounded up and kept between 1 and 60 s. About one full set of places comes free in that time, so the line should have moved. Before any call has ended it is 2 s.
 - **A place** is given back when the provider call has ended, before the answer is written to the app, so a slow app does not hold up others.
 - **Stopping AEGIS** answers every waiting request with 503 `stopping` and starts nothing new. A request that has its turn but has not been sent yet is not sent either. Running calls get 5 s to finish.
-- **Longest wait until deadlines exist (Phase 3, Session 3).** Every wait ends, but it can be long. By estimate: if all calls take the full 60 s, chat never stops and one tenant has 100 batch requests waiting, the last one waits about 50 minutes. With 50 other tenants that keep coming back, it could in theory be many hours, because each of them gets a turn in between. The 5-minute deadline for batch will end this.
 - **Safety stop.** AEGIS handles at most 260 requests at once *(start)*, in any state, and refuses more with 503 `safety_limit`. A call whose client has left still counts while it is running. It must be at least all the lines, the cap and 50 more, or AEGIS refuses to start. So a full line is always reported as `queue_full`.
 - **Replies must be read within 10 s.** The time starts when AEGIS begins to write the reply, not when the request arrived. After that the connection is closed, so an app that never reads cannot keep its answer in memory.
-- Each request has a deadline that covers waiting and answering *(start: interactive 30 s, agent 120 s, batch 300 s)*. The app can set its own.
+- **Deadline.** Each request has one *(start: interactive 30 s, agent 120 s, batch 300 s)*, and the app can set its own. This is also the longest that a request can wait.
+  - The clock starts when AEGIS begins to handle the request, so reading a slow body counts. It ends when the provider's answer is complete.
+  - A deadline during the call ends the call, even with cancellation switched off. An answer that is already complete is still delivered.
+  - If several things happen at the same moment, the order is: client left, AEGIS is stopping, deadline, turn.
+  - A call that ran into its deadline never gives an early turn (section 3.2).
 - A request whose deadline passes, or whose client leaves, is taken out of the line and never sent. This does not depend on the cancellation setting, which covers calls already sent.
 
 **Example.** 100 batch requests are waiting. Number 101 gets 503 `queue_full` with `Retry-After`. A chat request arriving at the same moment joins its own line, which is empty.
@@ -131,14 +136,13 @@ Within one priority, tenants take turns, so a tenant with 40 waiting requests an
 - **Overdue work must not starve chat.** While chat is waiting, a class gets one overdue turn, and then chat must start one request before that class gets another. Without this rule, slow calls free places less often than two classes become overdue, and agents and batch take nearly every place. In a test with one place and 6 s calls, chat started once in 10 minutes without the rule and 33 times with it. The cost for batch is waiting for at most one chat start.
 - **The 2 to 1 share.** Agent starts since the last batch start are counted, but only while batch has a request waiting. After 2, the next turn belongs to batch. Any batch start sets the count back to 0. Overdue starts count too. If one class has nothing waiting, the other may go. No credit is saved up, and an agent line that empties between requests gains nothing.
 - **Not enough tokens.** The request keeps its turn and nothing lower may start, so a small request cannot slip past again and again. Chat can still pass agents and batch that are not overdue.
+- **After a provider 429 nothing starts** until the pause is over (section 3.4), not even overdue work.
 - **A place and tokens are taken in one step.** A request never holds one while it waits for the other.
-- **Waking up.** One alarm is set for the moment there are enough tokens or a class becomes overdue, whichever comes sooner. The time is rounded up to a whole millisecond, so an alarm that rings a little early cannot cause a fast loop. A late alarm decides again from the current state.
+- **Waking up.** One alarm is set for the next moment that matters: there are enough tokens, a class becomes overdue, a pause ends or a deadline passes. The time is rounded up to a whole millisecond, so an alarm that rings a little early cannot cause a fast loop. A late alarm decides again from the current state.
 
 The log says why each request went next: `turn` is `overdue`, `chat` or `share`.
 
 > **Go in plain words: `time.AfterFunc`.** It runs a function after a set time, in a goroutine of its own. The scheduler uses one as its alarm clock, so nothing has to check again and again.
-
-Until the token budget exists (Phase 3, Session 3), a stand-in says that there are always enough tokens.
 
 **Example.** The cap is 7 places with 4 kept for chat, so agents and batch can use 3. In progress: 2 chat, 1 agent, 2 batch. Waiting: 1 chat (400 tokens), 1 agent (700), 1 batch (1,200). Stock: 6,000 tokens.
 
@@ -173,7 +177,10 @@ Think of a tank that refills steadily. Each request takes tokens out, and it wai
 - Starting full assumes the provider is full too. After a restart in the middle of traffic that may be wrong, and the provider may answer 429 until the counts agree. The starting stock is a setting.
 - A real provider may not publish how much it lets you save up. The user then has to choose a tank size.
 - AEGIS refuses to start if the tokens kept for chat are not less than the tank size.
-- **Before sending,** it reserves an estimate: the size of the messages and tool definitions in bytes, divided by 4, plus the most tokens the answer may use (`max_tokens` or `max_completion_tokens`).
+- **Before sending,** it reserves an estimate: the size of `messages`, `tools`, `functions` and `response_format` in bytes, divided by 4, plus the most tokens the answer may use.
+  - The answer limit is `max_tokens` or `max_completion_tokens`, the larger if both are set, times `n` (the number of answers).
+  - `null` means not set. A limit or `n` that is not a whole number of at least 1 gets 400 `bad_request`.
+  - Numbers above a billion are cut off there, so a huge limit times a huge `n` ends in 413 and never wraps around to a small number.
 - **If the request sets no answer limit,** what happens depends on whether it belongs to an agent run:
 
 | Request | Reserved for the answer | Sent to the provider |
@@ -182,14 +189,30 @@ Think of a tank that refills steadily. Each request takes tokens out, and it wai
 | Not in an agent run | 1,024 *(start)* | Unchanged, so the answer can be longer than the estimate |
 
 - **After the answer,** it swaps the estimate for the usage the provider reported, and puts back the difference.
-- If the provider still answers 429, AEGIS starts nothing new until the time the provider gave has passed.
+- **Usage** is the larger of the reported total and the sum of input and answer. If it is missing, zero, negative or not a number, the reservation is kept.
+- **Requests per minute** are a second tank with the same margin. It is off by default *(start: 0)*. A `tokens_per_minute` of 0 switches the token tank off, with a warning at start-up.
+- **If the provider still answers 429,** AEGIS starts nothing new until the provider's `Retry-After` has passed.
+  - It is read as seconds or as a date. A date is compared with the provider's own `Date` header if there is one.
+  - If it is missing, not readable, 0 or in the past, the pause is 1 s *(start)*. It is never longer than 60 s *(start)*.
+  - A second 429 can make the pause longer, but not shorter.
 
-| How the call ended | What happens to the reservation |
-|---|---|
-| Never sent | All returned |
-| Answered, with usage | Replaced by the real usage |
-| Refused by the provider (429 or 5xx) | Tokens returned. The request itself still counts |
-| Cancelled, timed out or no usage reported | Kept in full, because the provider may have done the work |
+| How the call ended | Tokens | Request |
+|---|---|---|
+| Never sent, including a crash before sending | All returned | Returned |
+| Answered, with usage | Replaced by the real usage | Counts |
+| Refused by the provider: 429, 5xx or any other error such as 400 | All returned | Counts |
+| Cancelled, timed out, deadline passed, connection dropped, answer too large, answer without usage, compressed answer, or a crash after sending | Kept in full, because the provider may have done the work | Counts |
+
+Each reservation is settled once, together with giving back the place. Trying it a second time changes nothing.
+
+**How far the tank can go down.** Real usage can be above the estimate, so the stock can drop below zero, but never below minus one full tank (-9,500). Otherwise one absurd usage figure could stop AEGIS for hours. A figure that was cut is logged as a warning.
+
+- **This floor can hide debt.** If several calls at once use far more than their estimates, part of the difference is forgotten, and AEGIS then thinks it has more tokens than the provider will allow. The pause after a provider 429 is the backstop. Phase 4, Session 1 tests this.
+- **A request without an answer limit is reserved at 1,024 but may really use more.** It is the most likely cause of such a debt.
+
+> **Go in plain words: the way of a reservation.** The proxy works out the estimate on arrival and hands it to the scheduler with the request. The scheduler takes a place and the tokens in one step, under its lock. When the call ends, the proxy says how it ended, and the scheduler gives back the place and corrects the tank in one step too. `defer` makes sure of this: it runs a function when the surrounding one ends, whatever the reason, even a crash.
+
+> **Go in plain words: context deadline.** A context is the stop signal handed to a call. One with a deadline fires by itself at that time, and the connection to the provider is closed.
 
 **Example.** The provider allows 120,000 tokens a minute, so AEGIS uses 114,000, or 1,900 a second. A batch request has 3,200 bytes of messages and allows 400 answer tokens. AEGIS reserves 3,200 / 4 + 400 = 1,200. The provider reports 790 in and 250 out, 1,040 in total, so 160 go back.
 
@@ -393,7 +416,7 @@ The result depends on four things:
 
 So 14.5 s is an estimate for the normal case, not a guarantee.
 
-**Tested in Phase 3, Session 2.** The real scheduler ran with a hand-moved clock, a tank that starts empty and refills at 1,900 a second, the simulated provider's answer times and chat that never stops. Each figure is the longest gap between finished batch requests in 210 runs of 5 minutes. "Before" is without the early turn, with the same random seeds.
+**Tested in Phase 3, Session 2, with a stand-in for the token budget.** The real scheduler ran with a hand-moved clock, a tank that starts empty and refills at 1,900 a second, the simulated provider's answer times and chat that never stops. Each figure is the longest gap between finished batch requests in 210 runs of 5 minutes. "Before" is without the early turn, with the same random seeds.
 
 | Case | Batch requests at a time | Before | With the early turn |
 |---|---|---|---|
@@ -407,6 +430,21 @@ So 14.5 s is an estimate for the normal case, not a guarantee.
 | The same | 26 | 12.54 s | 10.65 s |
 | Every other batch client leaves, agents 5,500 | 1 | 22.47 s | **17.19 s** |
 | The same | 26 | 15.79 s | 13.01 s |
+
+**Tested again in Phase 3, Session 3, with the real budget.** Same seeds. The stand-in kept every reservation in full. The real budget has the 9,500 limit and corrects each estimate, so chat and batch get tokens back. With the stand-in, the new code gives exactly the figures above.
+
+| Case | Batch requests at a time | Session 2 | Real budget | Chat waited, p95: Session 2 / real budget |
+|---|---|---|---|---|
+| Agent requests of 700 tokens | 1 | 10.94 s | 10.94 s | 4.72 / 3.81 s |
+| The same | 26 | 10.65 s | 10.65 s | 4.93 / 3.86 s |
+| Agent requests of 1,642 tokens | 1 | 10.98 s | 10.94 s | 5.00 / 3.84 s |
+| Agent requests of 2,500 tokens | 1 | 11.43 s | 11.05 s | 5.45 / 3.90 s |
+| Agent requests of 5,500 tokens | 1 | 13.01 s | 12.34 s | 7.03 / 5.25 s |
+| The same | 26 | 13.01 s | 12.34 s | 7.46 / 5.51 s |
+| Every other batch client leaves, agents 700 | 1 | 15.06 s | **15.06 s** | 4.93 / 3.74 s |
+| The same | 26 | 10.65 s | 10.65 s | 5.13 / 3.88 s |
+| Every other batch client leaves, agents 5,500 | 1 | 17.19 s | **16.50 s** | 7.46 / 5.59 s |
+| The same | 26 | 13.01 s | 12.34 s | 7.66 / 5.87 s |
 
 - **These figures come from a random search. They are not a proof,** and a worse case may exist.
 - **Large agent requests stayed under 15 s.** The sum above is too cautious: the tank refills while a request waits for a place.
@@ -453,7 +491,8 @@ Each decision package also has small tests with a hand-moved clock. The examples
 ## 8. Known limits
 
 - One provider call may take 60 s in all, waiting and answer together. Slow models may need a higher value. It is a setting. A longer deadline, such as 300 s for batch, does not extend a single call.
-- If an app accepts compressed answers, the provider may send one, and AEGIS would have to unpack it to read the token usage. Settle this in Phase 3, Session 3.
+- AEGIS asks for answers that are not compressed, so they take more room on the way. If a provider compresses one anyway, the app gets it unchanged, the reservation is kept in full and a warning is logged.
+- Images inside a request count as text, so their estimate is far too high. Such a request can get 413 although the provider would accept it.
 - One AEGIS process. Budgets and queues are kept in memory and are lost on restart.
 - `POST /v1/chat/completions` is the one supported call. Others get 404.
 - No streaming for now.

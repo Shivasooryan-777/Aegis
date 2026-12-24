@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/Shivasooryan-777/Aegis/internal/budget"
 )
 
 // Priority says how urgent a request is.
@@ -85,6 +87,15 @@ type Config struct {
 	OverdueAfter           Duration          `json:"overdue_after"`        // then agents or batch go ahead of chat
 	AgentStartsPerBatch    int               `json:"agent_starts_per_batch_start"`
 	TokensKeptForChat      int               `json:"tokens_kept_for_chat"`
+	TokensPerMinute        int               `json:"tokens_per_minute"` // the provider's limit; 0 switches the budget off
+	TokenStock             int               `json:"token_stock"`       // the most tokens that the provider lets you save up
+	RequestsPerMinute      int               `json:"requests_per_minute"`
+	RequestStock           int               `json:"request_stock"`
+	LimitMarginPercent     int               `json:"limit_margin_percent"` // stay this far below the provider's limits
+	StartStockPercent      int               `json:"start_stock_percent"`
+	DefaultAnswerTokens    int               `json:"default_answer_tokens"`     // reserved if the request sets no limit
+	PauseWithoutRetryAfter Duration          `json:"pause_without_retry_after"` // after a provider 429
+	LongestProviderPause   Duration          `json:"longest_provider_pause"`
 	QueueLengths           QueueLengths      `json:"queue_lengths"`
 	MaxRequestsAtOnce      int               `json:"max_requests_at_once"` // laptop safety stop
 	MaxIdleConnections     int               `json:"max_idle_connections"`
@@ -108,6 +119,15 @@ func Default() Config {
 		OverdueAfter:           Duration(5 * time.Second),
 		AgentStartsPerBatch:    2,
 		TokensKeptForChat:      4000,
+		TokensPerMinute:        120_000,
+		TokenStock:             10_000,
+		RequestsPerMinute:      0,
+		RequestStock:           10,
+		LimitMarginPercent:     5,
+		StartStockPercent:      100,
+		DefaultAnswerTokens:    1024,
+		PauseWithoutRetryAfter: Duration(time.Second),
+		LongestProviderPause:   Duration(time.Minute),
 		QueueLengths:           QueueLengths{Interactive: 50, Agent: 50, Batch: 100},
 		MaxRequestsAtOnce:      260,
 		MaxIdleConnections:     50,
@@ -189,6 +209,7 @@ func (c Config) Validate() error {
 	check(c.OverdueAfter > 0 && c.OverdueAfter <= Duration(time.Hour), "overdue_after must be above 0 and at most 1h")
 	check(c.AgentStartsPerBatch > 0 && c.AgentStartsPerBatch <= 100, "agent_starts_per_batch_start must be from 1 to 100")
 	check(c.TokensKeptForChat >= 0, "tokens_kept_for_chat must be 0 or more")
+	c.checkLimits(check)
 	for _, length := range []int{c.QueueLengths.Interactive, c.QueueLengths.Agent, c.QueueLengths.Batch} {
 		check(length > 0 && length <= 1000, "every length in queue_lengths must be from 1 to 1000")
 	}
@@ -202,6 +223,30 @@ func (c Config) Validate() error {
 		check(tenant.Priority.Valid(), "tenant %q: priority must be interactive, agent or batch", name)
 	}
 	return errors.Join(problems...)
+}
+
+// checkLimits checks the token and request budgets.
+func (c Config) checkLimits(check func(ok bool, format string, args ...any)) {
+	const most = budget.MaxNumber
+	margin := min(max(c.LimitMarginPercent, 0), 90)
+	check(c.LimitMarginPercent == margin, "limit_margin_percent must be from 0 to 90")
+	check(c.StartStockPercent >= 0 && c.StartStockPercent <= 100, "start_stock_percent must be from 0 to 100")
+	check(c.TokensPerMinute >= 0 && c.TokensPerMinute <= most, "tokens_per_minute must be from 0 to %d (0 is off)", most)
+	check(c.RequestsPerMinute >= 0 && c.RequestsPerMinute <= most, "requests_per_minute must be from 0 to %d (0 is off)", most)
+	check(c.TokenStock > 0 && c.TokenStock <= most, "token_stock must be from 1 to %d", most)
+	check(c.RequestStock > 0 && c.RequestStock <= most, "request_stock must be from 1 to %d", most)
+	check(c.DefaultAnswerTokens > 0 && c.DefaultAnswerTokens <= most, "default_answer_tokens must be from 1 to %d", most)
+	if c.TokensPerMinute > 0 {
+		size := budget.Size(c.TokenStock, margin)
+		check(c.TokensKeptForChat < size, "tokens_kept_for_chat must be lower than token_stock minus the margin (%d)", size)
+		check(c.DefaultAnswerTokens < size, "default_answer_tokens must be lower than token_stock minus the margin (%d)", size)
+	}
+	if c.RequestsPerMinute > 0 {
+		check(budget.Size(c.RequestStock, margin) > 0, "request_stock is too small: less than 1 is left after the margin")
+	}
+	check(c.PauseWithoutRetryAfter > 0, "pause_without_retry_after must be above 0")
+	check(c.LongestProviderPause >= c.PauseWithoutRetryAfter && c.LongestProviderPause <= Duration(time.Hour),
+		"longest_provider_pause must be at least pause_without_retry_after and at most 1h")
 }
 
 func (c Config) checkProviderURL() error {

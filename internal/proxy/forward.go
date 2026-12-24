@@ -47,7 +47,7 @@ func newTransport(cfg config.Config) *http.Transport {
 // send makes one call and reads the whole answer. It uses the transport
 // directly because Go's usual client would follow redirects, and could then
 // send the key to another address.
-func (s *Server) send(ctx context.Context, r *http.Request, body []byte) (*answer, error) {
+func (s *Server) send(ctx context.Context, r *http.Request, body []byte, res *result) (*answer, error) {
 	target := *s.target
 	target.RawQuery = r.URL.RawQuery
 	out, err := http.NewRequestWithContext(ctx, http.MethodPost, target.String(), bytes.NewReader(body))
@@ -55,26 +55,32 @@ func (s *Server) send(ctx context.Context, r *http.Request, body []byte) (*answe
 		return nil, err
 	}
 	out.Header = forwardedHeaders(r.Header)
+	// AEGIS has to read the usage in the answer, so it must not be compressed.
+	// An app that did not ask for compression gets no header added.
+	if _, asked := out.Header["Accept-Encoding"]; asked {
+		out.Header.Set("Accept-Encoding", "identity")
+	}
 	if out.Header.Get("Idempotency-Key") != "" || out.Header.Get("X-Idempotency-Key") != "" {
 		// Go may silently send such a request twice if the connection drops.
 		// Without GetBody it cannot, so every repeat is one we can count.
 		out.GetBody = nil
 	}
 
-	res, err := s.sender.RoundTrip(out)
+	res.sent = true // from here on the provider may do the work
+	in, err := s.sender.RoundTrip(out)
 	if err != nil {
 		return nil, err
 	}
-	defer res.Body.Close()
+	defer in.Body.Close()
 	// Read one byte past the limit, to tell "exactly full" from "too large".
-	data, err := io.ReadAll(io.LimitReader(res.Body, s.cfg.MaxAnswerBytes+1))
+	data, err := io.ReadAll(io.LimitReader(in.Body, s.cfg.MaxAnswerBytes+1))
 	if err != nil {
 		return nil, err
 	}
 	if int64(len(data)) > s.cfg.MaxAnswerBytes {
 		return nil, errAnswerTooLarge
 	}
-	return &answer{status: res.StatusCode, header: res.Header, body: data}, nil
+	return &answer{status: in.StatusCode, header: in.Header, body: data}, nil
 }
 
 func (a *answer) write(w http.ResponseWriter) error {

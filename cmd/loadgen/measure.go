@@ -94,8 +94,9 @@ type Measures struct {
 	// Turns that an agent began again under a new request ID, as counted at the
 	// provider. Target 6 sees them as originals, so they are shown beside it.
 	RepeatedTurns int         `json:"repeated_agent_turns"`
-	Agents        []AgentSeen `json:"agents"` // targets 4 and 5
-	Batch         BatchSeen   `json:"batch"`  // target 8
+	Agents        []AgentSeen `json:"agents"`            // targets 4 and 5
+	Batch         BatchSeen   `json:"batch"`             // target 8
+	Leaving       Leaving     `json:"clients_that_left"` // target 3
 }
 
 // Share is repeats divided by originals, both counted at the provider.

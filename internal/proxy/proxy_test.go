@@ -51,6 +51,7 @@ func start(t *testing.T, providerURL string, change func(*config.Config)) setup 
 	t.Helper()
 	cfg := config.Default()
 	cfg.ProviderURL = providerURL + "/v1"
+	cfg.TokensPerMinute = 0 // these fake providers report no usage; see tokens_test.go
 	if change != nil {
 		change(&cfg)
 	}
