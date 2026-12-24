@@ -6,6 +6,10 @@
   "max_body_bytes": 1048576,
   "max_answer_bytes": 2097152,
   "max_calls_at_once": 7,
+  "places_kept_for_chat": 4,
+  "overdue_after": "5s",
+  "agent_starts_per_batch_start": 2,
+  "tokens_kept_for_chat": 4000,
   "queue_lengths": {
     "interactive": 50,
     "agent": 50,

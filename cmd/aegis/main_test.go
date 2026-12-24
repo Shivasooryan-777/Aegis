@@ -101,7 +101,7 @@ func TestStoppingAnswersWaitingRequests(t *testing.T) {
 	}))
 	defer p.Close()
 	cfg := config.Default()
-	cfg.Port, cfg.ProviderURL, cfg.MaxCallsAtOnce = 0, p.URL+"/v1", 1
+	cfg.Port, cfg.ProviderURL, cfg.MaxCallsAtOnce, cfg.PlacesKeptForChat = 0, p.URL+"/v1", 1, 0
 	ctx, stop := context.WithCancel(t.Context())
 	defer stop()
 	address, ended := make(chan string, 1), make(chan error, 1)

@@ -1,7 +1,7 @@
 // Package proxy receives requests from apps and passes them to the provider.
 //
-// Requests wait in a bounded queue for their turn. There are no budgets, run
-// guard, retries or breaker yet.
+// Requests wait in a bounded queue for their turn, by priority and tenant.
+// There are no budgets, run guard, retries or breaker yet.
 package proxy
 
 import (
@@ -43,8 +43,13 @@ func New(calls context.Context, cfg config.Config, log *slog.Logger) (*Server, e
 		return nil, err
 	}
 	queue, err := scheduler.New(scheduler.Settings{
-		Places: cfg.MaxCallsAtOnce,
-		Lines:  [3]int{cfg.QueueLengths.Interactive, cfg.QueueLengths.Agent, cfg.QueueLengths.Batch},
+		Places:     cfg.MaxCallsAtOnce,
+		KeptPlaces: cfg.PlacesKeptForChat,
+		Lines:      [3]int{cfg.QueueLengths.Interactive, cfg.QueueLengths.Agent, cfg.QueueLengths.Batch},
+		Overdue:    time.Duration(cfg.OverdueAfter),
+		AgentShare: cfg.AgentStartsPerBatch,
+		KeptTokens: cfg.TokensKeptForChat,
+		Tokens:     scheduler.Unlimited{}, // until the token budget exists
 	}, time.Now)
 	if err != nil {
 		return nil, err
@@ -65,12 +70,14 @@ func (s *Server) Close() { s.transport.CloseIdleConnections() }
 type result struct {
 	request        Request
 	reason         string
-	status         int           // sent to the app; 0 if it left
-	providerStatus int           // 0 if there was no answer
-	call           string        // what happened to the provider call
-	waited         time.Duration // in the queue
-	cutOff         bool          // the reply could not be written completely
-	crashedAt      string        // function and line, if AEGIS crashed
+	status         int            // sent to the app; 0 if it left
+	providerStatus int            // 0 if there was no answer
+	call           string         // what happened to the provider call
+	waited         time.Duration  // in the queue
+	turn           scheduler.Turn // why it went next; empty if it never did
+	pushedOut      bool           // of a full line, for another tenant
+	cutOff         bool           // the reply could not be written completely
+	crashedAt      string         // function and line, if AEGIS crashed
 }
 
 // ServeHTTP handles one request. Go runs it in a new goroutine each time.
@@ -111,6 +118,8 @@ func (s *Server) logResult(res *result, start time.Time) {
 		slog.Int("status", res.status),
 		slog.Int64("time_ms", time.Since(start).Milliseconds()),
 		slog.Int64("wait_ms", res.waited.Milliseconds()),
+		slog.String("turn", string(res.turn)),
+		slog.Bool("pushed_out", res.pushedOut),
 		slog.String("tenant", res.request.Tenant),
 		slog.String("priority", string(res.request.Priority)),
 		slog.Bool("no_priority_label", labelsRead && !res.request.Labelled),
@@ -200,8 +209,9 @@ var classes = map[config.Priority]scheduler.Class{
 func (s *Server) waitAndCall(r *http.Request, body []byte, res *result) (*answer, *refusal) {
 	// Waiting always follows the client's own signal, even when the setting
 	// for cancelling calls is off.
-	ticket, waited, err := s.queue.Enter(r.Context(), classes[res.request.Priority])
-	res.waited = waited
+	ticket, waited, err := s.queue.Admit(r.Context(), scheduler.Request{
+		Class: classes[res.request.Priority], Tenant: res.request.Tenant})
+	res.waited, res.pushedOut = waited, errors.Is(err, scheduler.ErrPushedOut)
 	switch {
 	case errors.Is(err, scheduler.ErrFull):
 		return nil, &refusal{status: http.StatusServiceUnavailable, reason: reasonQueueFull,
@@ -211,11 +221,29 @@ func (s *Server) waitAndCall(r *http.Request, body []byte, res *result) (*answer
 	case err != nil:
 		return nil, clientLeft()
 	}
-	defer ticket.Release()
+	ending := scheduler.ClientStayed
+	defer func() { ticket.End(ending) }() // also after a crash
+	res.turn = ticket.Turn()
 	res.call = "crashed" // replaced below, unless the call crashes
 	got, no, call := s.call(r, body)
 	res.call = call
+	if r.Context().Err() != nil {
+		ending = endingWithoutClient(got, call)
+	}
 	return got, no
+}
+
+// endingWithoutClient tells the scheduler whether the provider was all right
+// when a call ended after its client had left. If it was not, AEGIS must not
+// push harder.
+func endingWithoutClient(got *answer, call string) scheduler.Ending {
+	switch {
+	case call == "cancelled": // by the client leaving, or AEGIS stops anyway
+		return scheduler.ClientLeft
+	case got != nil && got.status != http.StatusTooManyRequests && got.status < 500:
+		return scheduler.ClientLeft
+	}
+	return scheduler.ClientLeftAndFailed
 }
 
 func stopping() *refusal {

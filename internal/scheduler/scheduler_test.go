@@ -88,9 +88,10 @@ func TestFullLineLeavesOthersOpen(t *testing.T) {
 	})
 }
 
-func TestOrderOfArrivalAndWaitingTime(t *testing.T) {
+func TestOrderOfClassesAndWaitingTime(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := newScheduler(t, 1, 10, 10, 10)
+		s.set.AgentShare = 2
 		first := mustEnter(t, s, Interactive)
 		type start struct {
 			class  Class
@@ -113,7 +114,7 @@ func TestOrderOfArrivalAndWaitingTime(t *testing.T) {
 		}
 		time.Sleep(3 * time.Second)
 		first.Release()
-		for i, class := range arrivals {
+		for i, class := range []Class{Interactive, Interactive, Agent, Agent, Batch, Batch} {
 			want := start{class, time.Duration(3+i) * time.Second}
 			if got := <-started; got != want {
 				t.Errorf("start %d is %+v, want %+v", i, got, want)

@@ -83,7 +83,7 @@ func TestMemoryPerRequest(t *testing.T) {
 			if tt.name == "waiting" {
 				places = 1
 			}
-			s, _ := newServer(t, "http://127.0.0.1:1", func(c *config.Config) { c.MaxCallsAtOnce = places })
+			s, _ := newServer(t, "http://127.0.0.1:1", func(c *config.Config) { c.MaxCallsAtOnce, c.PlacesKeptForChat = places, 0 })
 			s.sender = oneAnswer{func() io.ReadCloser {
 				if tt.name == "being answered" {
 					return io.NopCloser(bytes.NewReader(answer))

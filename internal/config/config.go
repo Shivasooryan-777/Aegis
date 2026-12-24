@@ -80,7 +80,11 @@ type Config struct {
 	CancelWhenClientLeaves bool              `json:"cancel_when_client_leaves"`
 	MaxBodyBytes           int64             `json:"max_body_bytes"`
 	MaxAnswerBytes         int64             `json:"max_answer_bytes"`
-	MaxCallsAtOnce         int               `json:"max_calls_at_once"` // provider calls
+	MaxCallsAtOnce         int               `json:"max_calls_at_once"`    // provider calls
+	PlacesKeptForChat      int               `json:"places_kept_for_chat"` // of those calls
+	OverdueAfter           Duration          `json:"overdue_after"`        // then agents or batch go ahead of chat
+	AgentStartsPerBatch    int               `json:"agent_starts_per_batch_start"`
+	TokensKeptForChat      int               `json:"tokens_kept_for_chat"`
 	QueueLengths           QueueLengths      `json:"queue_lengths"`
 	MaxRequestsAtOnce      int               `json:"max_requests_at_once"` // laptop safety stop
 	MaxIdleConnections     int               `json:"max_idle_connections"`
@@ -100,6 +104,10 @@ func Default() Config {
 		MaxBodyBytes:           1 << 20,
 		MaxAnswerBytes:         2 << 20,
 		MaxCallsAtOnce:         7,
+		PlacesKeptForChat:      4,
+		OverdueAfter:           Duration(5 * time.Second),
+		AgentStartsPerBatch:    2,
+		TokensKeptForChat:      4000,
 		QueueLengths:           QueueLengths{Interactive: 50, Agent: 50, Batch: 100},
 		MaxRequestsAtOnce:      260,
 		MaxIdleConnections:     50,
@@ -175,6 +183,12 @@ func (c Config) Validate() error {
 	check(c.MaxBodyBytes > 0 && c.MaxBodyBytes <= 64<<20, "max_body_bytes must be from 1 to 67108864")
 	check(c.MaxAnswerBytes > 0 && c.MaxAnswerBytes <= 64<<20, "max_answer_bytes must be from 1 to 67108864")
 	check(c.MaxCallsAtOnce > 0 && c.MaxCallsAtOnce <= 100, "max_calls_at_once must be from 1 to 100")
+	// Agents and batch need at least one place that is not kept for chat.
+	check(c.PlacesKeptForChat >= 0 && c.PlacesKeptForChat < max(c.MaxCallsAtOnce, 1),
+		"places_kept_for_chat must be 0 or more and lower than max_calls_at_once")
+	check(c.OverdueAfter > 0 && c.OverdueAfter <= Duration(time.Hour), "overdue_after must be above 0 and at most 1h")
+	check(c.AgentStartsPerBatch > 0 && c.AgentStartsPerBatch <= 100, "agent_starts_per_batch_start must be from 1 to 100")
+	check(c.TokensKeptForChat >= 0, "tokens_kept_for_chat must be 0 or more")
 	for _, length := range []int{c.QueueLengths.Interactive, c.QueueLengths.Agent, c.QueueLengths.Batch} {
 		check(length > 0 && length <= 1000, "every length in queue_lengths must be from 1 to 1000")
 	}

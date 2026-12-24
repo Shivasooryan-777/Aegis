@@ -102,7 +102,7 @@ func handling(s *Server, n int64) func() bool { return func() bool { return s.at
 func TestQueueFull(t *testing.T) {
 	p := holdingProvider(t)
 	a := start(t, p.URL, func(c *config.Config) {
-		c.MaxCallsAtOnce, c.QueueLengths = 1, config.QueueLengths{Interactive: 1, Agent: 1, Batch: 1}
+		c.MaxCallsAtOnce, c.PlacesKeptForChat, c.QueueLengths = 1, 0, config.QueueLengths{Interactive: 1, Agent: 1, Batch: 1}
 	})
 	running := ask(t.Context(), a.url, "first", config.Batch)
 	<-p.arrived
@@ -133,7 +133,7 @@ func TestClientLeavesTheLine(t *testing.T) {
 	for _, cancel := range []bool{true, false} {
 		t.Run(fmt.Sprint("cancellation ", cancel), func(t *testing.T) {
 			p := holdingProvider(t)
-			a := start(t, p.URL, func(c *config.Config) { c.MaxCallsAtOnce, c.CancelWhenClientLeaves = 1, cancel })
+			a := start(t, p.URL, func(c *config.Config) { c.MaxCallsAtOnce, c.PlacesKeptForChat, c.CancelWhenClientLeaves = 1, 0, cancel })
 			first := ask(t.Context(), a.url, "A", config.Batch)
 			<-p.arrived
 			ctx, leave := context.WithCancel(t.Context())
@@ -162,7 +162,7 @@ func TestClientLeavesTheLine(t *testing.T) {
 // With cancellation off, an abandoned call keeps its place until it has ended.
 func TestAbandonedCallKeepsItsPlace(t *testing.T) {
 	p := holdingProvider(t)
-	a := start(t, p.URL, func(c *config.Config) { c.MaxCallsAtOnce, c.CancelWhenClientLeaves = 1, false })
+	a := start(t, p.URL, func(c *config.Config) { c.MaxCallsAtOnce, c.PlacesKeptForChat, c.CancelWhenClientLeaves = 1, 0, false })
 	ctx, leave := context.WithCancel(t.Context())
 	left := ask(ctx, a.url, "A", config.Batch)
 	<-p.arrived
@@ -184,7 +184,7 @@ func TestAbandonedCallKeepsItsPlace(t *testing.T) {
 
 func TestStoppingAnswersTheLine(t *testing.T) {
 	p := holdingProvider(t)
-	a := start(t, p.URL, func(c *config.Config) { c.MaxCallsAtOnce = 1 })
+	a := start(t, p.URL, func(c *config.Config) { c.MaxCallsAtOnce, c.PlacesKeptForChat = 1, 0 })
 	running := ask(t.Context(), a.url, "running", config.Interactive)
 	<-p.arrived
 	var waiting []chan outcome
@@ -251,7 +251,7 @@ func TestSlowRequestsGetTheirWholeAnswer(t *testing.T) {
 		time.Sleep(2 * limit)
 		_, _ = io.WriteString(w, answer)
 	})
-	s, logs := newServer(t, p.URL, func(c *config.Config) { c.MaxCallsAtOnce = 1 })
+	s, logs := newServer(t, p.URL, func(c *config.Config) { c.MaxCallsAtOnce, c.PlacesKeptForChat = 1, 0 })
 	s.replyTime = limit
 	srv := httptest.NewServer(s)
 	defer srv.Close()
@@ -366,7 +366,7 @@ func TestCrash(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			s, logs := newServer(t, p.URL, func(c *config.Config) { c.MaxCallsAtOnce = 1 })
+			s, logs := newServer(t, p.URL, func(c *config.Config) { c.MaxCallsAtOnce, c.PlacesKeptForChat = 1, 0 })
 			if tt.sender != nil {
 				s.sender = tt.sender
 			}

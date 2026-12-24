@@ -76,7 +76,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, grace time.Du
 		ErrorLog:          slog.NewLogLogger(log.Handler(), slog.LevelWarn),
 	}
 	log.Info("aegis started", "address", listener.Addr().String(), "cancel_when_client_leaves", cfg.CancelWhenClientLeaves,
-		"max_calls_at_once", cfg.MaxCallsAtOnce, "memory_limit_mib", debug.SetMemoryLimit(-1)>>20)
+		"max_calls_at_once", cfg.MaxCallsAtOnce, "places_kept_for_chat", cfg.PlacesKeptForChat, "memory_limit_mib", debug.SetMemoryLimit(-1)>>20)
 
 	failed := make(chan error, 1)
 	go func() { failed <- srv.Serve(listener) }()

@@ -24,7 +24,7 @@ import (
 type options struct {
 	scenario string
 	seed     uint64
-	purpose  string // trial, tuning, baseline or comparison
+	purpose  string // trial, full-trial, tuning, baseline or comparison
 	traffic  string // all or chat
 	provider string
 	target   string
@@ -88,7 +88,7 @@ func start(ctx context.Context, args []string, out io.Writer, power func() strin
 	f := flag.NewFlagSet("loadgen", flag.ContinueOnError)
 	f.StringVar(&o.scenario, "scenario", "scenarios/main.json", "scenario file")
 	f.Uint64Var(&o.seed, "seed", 101, "seed for the traffic and the provider's faults")
-	f.StringVar(&o.purpose, "purpose", "trial", "trial (10 seconds), tuning, baseline or comparison")
+	f.StringVar(&o.purpose, "purpose", "trial", "trial (10 seconds), full-trial (the whole frozen scenario), tuning, baseline or comparison")
 	f.StringVar(&o.traffic, "traffic", "all", "all or chat")
 	f.StringVar(&o.provider, "provider", "http://127.0.0.1:8090", "the simulated provider")
 	f.StringVar(&o.target, "target", "", "where to send traffic; empty means straight to the provider")
@@ -139,9 +139,9 @@ func (o *options) check() error {
 		return errors.New("-laptop is needed, for the result file")
 	}
 	switch o.purpose {
-	case "trial", "tuning", "baseline", "comparison":
+	case "trial", "full-trial", "tuning", "baseline", "comparison":
 	default:
-		return errors.New("-purpose must be trial, tuning, baseline or comparison")
+		return errors.New("-purpose must be trial, full-trial, tuning, baseline or comparison")
 	}
 	if o.traffic != "all" && o.traffic != "chat" {
 		return errors.New("-traffic must be all or chat")
@@ -151,7 +151,7 @@ func (o *options) check() error {
 
 // checkFrozen refuses to measure results with a load that is not the frozen one.
 func checkFrozen(purpose, hash string) error {
-	if (purpose == "baseline" || purpose == "comparison") && hash != frozenHash {
+	if strict(purpose) && hash != frozenHash {
 		return fmt.Errorf("a %s run needs the frozen scenario: the file's hash is %s, the frozen one is %s", purpose, hash, frozenHash)
 	}
 	return nil
@@ -237,7 +237,7 @@ func (r *Result) judge(stopped error, totals Totals, seed uint64, started int64)
 		fmt.Sprintf("%d attempts were sent but the provider counted %d", r.AttemptsSent, totals.All.Arrivals))
 	add(totals.InProgress > 0, "the provider was still working 5 s after the run")
 	add(totals.Seed != seed || totals.StartedNanos != started, "the provider was restarted or reset during the run")
-	add(needsPower(r.Purpose) && r.PowerDuring != "yes",
+	add(strict(r.Purpose) && r.PowerDuring != "yes",
 		fmt.Sprintf("the laptop was not known to be plugged in for the whole run (seen: %s)", r.PowerDuring))
 	add(r.Reasons["safety_limit"] > 0, "AEGIS reached its safety limit")
 	add(float64(r.LatestStart) > 0.1, "this program started a chat request more than 0.1 s late")

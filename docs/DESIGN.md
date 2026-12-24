@@ -74,12 +74,17 @@ AEGIS holds no provider key. It passes on the `Authorization` header it receives
 ### 3.1 Queue
 
 - Each priority has its own waiting line with a fixed length *(start: interactive 50, agent 50, batch 100)*.
-- A full line refuses at once with 503 `queue_full`.
+- A full line refuses at once with 503 `queue_full`, unless the push-out rule applies.
+- **Push-out.** Without it, one tenant could fill a line and every other tenant would be refused. If the line is full and the arriving tenant has at least 2 fewer waiting requests than the tenant with the most, the newest request of that tenant is refused with `queue_full` and the new one takes its room.
+  - With a difference of 1, two nearly equal tenants could keep pushing each other out.
+  - It uses the same lock as handing out turns, so a request that has its turn is never pushed out. It was never sent, so trying again is safe.
+  - The log says `pushed_out` and how long the request had waited.
+  - Known limit: tenant names are trusted. A caller who invents many names gets around this rule and the turns between tenants.
 - A request arrives when its body has been read and checked. That is what decides the order.
 - **`Retry-After` for a full line** is the time a call has held its place lately, rounded up and kept between 1 and 60 s. About one full set of places comes free in that time, so the line should have moved. Before any call has ended it is 2 s.
 - **A place** is given back when the provider call has ended, before the answer is written to the app, so a slow app does not hold up others.
 - **Stopping AEGIS** answers every waiting request with 503 `stopping` and starts nothing new. A request that has its turn but has not been sent yet is not sent either. Running calls get 5 s to finish.
-- **Longest wait until deadlines exist (Phase 3, Session 3):** about 29 minutes. That is the last of 200 waiting requests, with 7 calls at once that all take the full 60 s. Nobody can overtake for now, so the wait always ends.
+- **Longest wait until deadlines exist (Phase 3, Session 3).** Every wait ends, but it can be long. By estimate: if all calls take the full 60 s, chat never stops and one tenant has 100 batch requests waiting, the last one waits about 50 minutes. With 50 other tenants that keep coming back, it could in theory be many hours, because each of them gets a turn in between. The 5-minute deadline for batch will end this.
 - **Safety stop.** AEGIS handles at most 260 requests at once *(start)*, in any state, and refuses more with 503 `safety_limit`. A call whose client has left still counts while it is running. It must be at least all the lines, the cap and 50 more, or AEGIS refuses to start. So a full line is always reported as `queue_full`.
 - **Replies must be read within 10 s.** The time starts when AEGIS begins to write the reply, not when the request arrived. After that the connection is closed, so an app that never reads cannot keep its answer in memory.
 - Each request has a deadline that covers waiting and answering *(start: interactive 30 s, agent 120 s, batch 300 s)*. The app can set its own.
@@ -108,11 +113,32 @@ AEGIS holds no provider key. It passes on the `Authorization` header it receives
 
 Whenever a place frees up, tokens refill or a request arrives, the scheduler picks the next one:
 
-1. **Overdue work.** If agents or batch have waited 5 s *(start)* since their class last started a request, the most overdue class goes next. Its turn is held until it can start, so chat waits too. It may use the tokens kept for chat, or batch could wait too long (section 6).
+1. **Overdue work.** If agents or batch have waited 5 s *(start)*, the class that has waited longest goes next. Its turn is held until it can start, so chat waits too. It may use the tokens kept for chat, or batch could wait too long (section 6).
 2. **Chat.** Otherwise `interactive` goes ahead of everything else.
 3. **Agents and batch.** They share what is left, with 2 agent starts for each batch start *(start)*. They must also leave 4,000 tokens *(start)* in stock for chat.
 
-Within one priority, tenants take turns, so a tenant with 40 waiting requests and a tenant with 1 alternate.
+Within one priority, tenants take turns, so a tenant with 40 waiting requests and a tenant with 1 alternate. A tenant is remembered only while it has a request waiting.
+
+**The exact rules**
+
+- **When the 5 s start:** at the later of two moments, the class's last start or the arrival of its oldest waiting request. So a job that arrives after a quiet minute does not jump ahead of chat. A turn that was given but never used does not count as a start.
+- **Early turn after an abandoned call.** A call whose client left has finished nothing, but its start has set back the 5 s clock. So the next agent or batch request of that class counts as overdue at once.
+  - It begins when the call has ended and given its place back. With cancellation off, that is later than the client leaving.
+  - It is for a request that is waiting then or arrives within the overdue time. After that it is dropped.
+  - It comes once in a row. Another one is possible after a call of that class has ended without its client leaving.
+  - It counts as an overdue turn, so the next rule still protects chat.
+  - The provider must be all right. A 429, a 5xx, a timeout or a lost connection gives no early turn.
+- **Overdue work must not starve chat.** While chat is waiting, a class gets one overdue turn, and then chat must start one request before that class gets another. Without this rule, slow calls free places less often than two classes become overdue, and agents and batch take nearly every place. In a test with one place and 6 s calls, chat started once in 10 minutes without the rule and 33 times with it. The cost for batch is waiting for at most one chat start.
+- **The 2 to 1 share.** Agent starts since the last batch start are counted, but only while batch has a request waiting. After 2, the next turn belongs to batch. Any batch start sets the count back to 0. Overdue starts count too. If one class has nothing waiting, the other may go. No credit is saved up, and an agent line that empties between requests gains nothing.
+- **Not enough tokens.** The request keeps its turn and nothing lower may start, so a small request cannot slip past again and again. Chat can still pass agents and batch that are not overdue.
+- **A place and tokens are taken in one step.** A request never holds one while it waits for the other.
+- **Waking up.** One alarm is set for the moment there are enough tokens or a class becomes overdue, whichever comes sooner. The time is rounded up to a whole millisecond, so an alarm that rings a little early cannot cause a fast loop. A late alarm decides again from the current state.
+
+The log says why each request went next: `turn` is `overdue`, `chat` or `share`.
+
+> **Go in plain words: `time.AfterFunc`.** It runs a function after a set time, in a goroutine of its own. The scheduler uses one as its alarm clock, so nothing has to check again and again.
+
+Until the token budget exists (Phase 3, Session 3), a stand-in says that there are always enough tokens.
 
 **Example.** The cap is 7 places with 4 kept for chat, so agents and batch can use 3. In progress: 2 chat, 1 agent, 2 batch. Waiting: 1 chat (400 tokens), 1 agent (700), 1 batch (1,200). Stock: 6,000 tokens.
 
@@ -123,6 +149,7 @@ Within one priority, tenants take turns, so a tenant with 40 waiting requests an
 ### 3.3 Cap on answers in progress
 
 - One setting caps the provider calls running at once *(start: 7)*. Another keeps some of those places for chat *(start: 4)*.
+- The kept places must be fewer than the cap, or AEGIS refuses to start: agents and batch need at least one.
 - Chat can use every place. Agents and batch together can use the places not kept for chat. Overdue work may take any free place.
 - After a cancellation, AEGIS frees the place once it has closed the connection. The provider may notice a moment later, so it may briefly count 8 calls with a cap of 7.
 - The starting values were chosen knowing that the simulated provider slows down above 7 answers at once. Results must say so. With a real provider, the user has to find a good value.
@@ -364,7 +391,27 @@ The result depends on four things:
 - **The batch request is not abandoned after it starts.** If it is, the 5 s clock has restarted but nothing finishes. With no other batch request running, the gap could reach about 20 s. The scenario has 5% of batch clients leaving, so this can happen too.
 - **The provider runs at full speed.**
 
-So 14.5 s is an estimate for the normal case, not a guarantee. The test in Phase 3, Session 2 must include growing agent requests and abandoned batch requests.
+So 14.5 s is an estimate for the normal case, not a guarantee.
+
+**Tested in Phase 3, Session 2.** The real scheduler ran with a hand-moved clock, a tank that starts empty and refills at 1,900 a second, the simulated provider's answer times and chat that never stops. Each figure is the longest gap between finished batch requests in 210 runs of 5 minutes. "Before" is without the early turn, with the same random seeds.
+
+| Case | Batch requests at a time | Before | With the early turn |
+|---|---|---|---|
+| Agent requests of 700 tokens | 1 | 10.94 s | 10.94 s |
+| The same | 26 | 10.65 s | 10.65 s |
+| Agent requests of 1,642 tokens | 1 | 10.98 s | 10.98 s |
+| Agent requests of 2,500 tokens | 1 | 11.43 s | 11.43 s |
+| Agent requests of 5,500 tokens | 1 | 13.01 s | 13.01 s |
+| The same | 26 | 13.01 s | 13.01 s |
+| Every other batch client leaves, agents 700 | 1 | 20.81 s | **15.06 s** |
+| The same | 26 | 12.54 s | 10.65 s |
+| Every other batch client leaves, agents 5,500 | 1 | 22.47 s | **17.19 s** |
+| The same | 26 | 15.79 s | 13.01 s |
+
+- **These figures come from a random search. They are not a proof,** and a worse case may exist.
+- **Large agent requests stayed under 15 s.** The sum above is too cautious: the tank refills while a request waits for a place.
+- **Known limit:** with one batch request at a time and clients that leave, the gap can pass 15 s. The time of the abandoned answer is lost, and there is no other batch request that could finish meanwhile. If two clients in a row leave, the gap grows further.
+- **Cost for chat.** In the runs where clients leave, the p95 of chat's waiting time rose by 0.2 to 0.4 s (for example from 7.03 to 7.46 s) and chat started 2 to 5% fewer requests. The other runs did not change. In all these runs 10 chat requests are always waiting, so the waiting times themselves say nothing about normal traffic.
 
 **Does batch get half the leftover room?** Chat uses about 800 tokens a second and the healthy agents about 450, so about 750 of the provider's 2,000 are left. Half is 375. Batch should get about 2.3 places, which gives about 610 a second.
 
