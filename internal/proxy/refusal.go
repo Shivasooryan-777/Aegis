@@ -24,6 +24,10 @@ const (
 	reasonInternal      = "internal_error"
 	reasonDeadline      = "deadline"
 	reasonTokenLimit    = "exceeds_token_limit"
+	reasonLoop          = "loop_detected"
+	reasonRunBudget     = "run_budget"
+	reasonRunReserved   = "run_budget_reserved"
+	reasonTooManyRuns   = "too_many_runs"
 	usualRetryAfter     = time.Second
 	refusalErrorType    = "aegis"
 	headerShouldRetry   = "X-Should-Retry"

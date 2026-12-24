@@ -25,6 +25,13 @@ type Settings struct {
 	RequestStock      int
 	MarginPercent     int // stay this far below the provider's limits
 	StartPercent      int // how full the stock is at the start
+
+	// Debt is how far the token stock may go below zero, as the time it takes to
+	// refill. It is never less than one full tank, which is also what 0 means.
+	Debt time.Duration
+	// CallDebtPercent is the most that one call can add to that debt, in percent
+	// of a full tank. 0 means no limit of its own.
+	CallDebtPercent int
 }
 
 // Budget holds the two tanks.
@@ -45,7 +52,30 @@ func New(set Settings, now time.Time) (*Budget, error) {
 	if err != nil {
 		return nil, fmt.Errorf("requests: %w", err)
 	}
+	if set.Debt < 0 || set.Debt > time.Hour || set.CallDebtPercent < 0 || set.CallDebtPercent > 1000 {
+		return nil, errors.New("the debt must be from 0 to 1h, and from 0 to 1000 percent for one call")
+	}
+	if tokens != nil {
+		tokens.lowest = -set.deepest()
+		tokens.perCall = tokens.most * int64(set.CallDebtPercent) / 100
+	}
 	return &Budget{tokens: tokens, requests: requests}, nil
+}
+
+// deepest is the largest debt of the token tank, in tokens.
+func (s Settings) deepest() int64 {
+	refill := float64(s.TokensPerMinute) * float64(100-s.MarginPercent) / 100 * s.Debt.Minutes()
+	return max(int64(math.Round(refill)), int64(Size(s.TokenStock, s.MarginPercent)))
+}
+
+// LongestDebt is how long the token tank needs to refill from its lowest level
+// to zero. Nothing can start meanwhile, not even live chat.
+func (s Settings) LongestDebt() time.Duration {
+	if s.TokensPerMinute < 1 || s.MarginPercent > 99 {
+		return 0
+	}
+	perMinute := float64(s.TokensPerMinute) * float64(100-s.MarginPercent) / 100
+	return time.Duration(min(float64(s.deepest())/perMinute*float64(time.Minute), math.MaxInt64/2))
 }
 
 // Size is the most of a stock that AEGIS uses.
@@ -79,12 +109,19 @@ func (b *Budget) Return(n int) {
 }
 
 // Settle replaces a reservation by what the call really used. The stock may go
-// below zero, because the tokens are spent already, but never below minus one
-// full tank: one absurd number must not block AEGIS for days. cut tells that
-// this limit was reached. The request itself still counts.
+// below zero, because the tokens are spent already, but only as far as the
+// settings allow: one absurd number must not block AEGIS for days. cut tells
+// that a limit was reached. The request itself still counts.
 func (b *Budget) Settle(now time.Time, reserved, used int) (cut bool) {
+	if b.tokens == nil {
+		return false
+	}
 	b.tokens.refill(now)
-	return b.tokens.change(int64(reserved) - int64(used))
+	by := int64(reserved) - int64(used)
+	if most := b.tokens.perCall; most > 0 && by < -most {
+		by, cut = -most, true
+	}
+	return b.tokens.change(by) || cut
 }
 
 // Level is the number of whole tokens in stock.
@@ -105,6 +142,8 @@ func (b *Budget) Level(now time.Time) int {
 // as one large refill.
 type tank struct {
 	level, most int64
+	lowest      int64 // the level never goes below this
+	perCall     int64 // the most debt that one call can add; 0 means no limit
 	part        uint64
 	speed       uint64 // units a nanosecond
 	last        time.Time
@@ -124,7 +163,7 @@ func newTank(perMinute, stock int, set Settings, now time.Time) (*tank, error) {
 	if most < 1 {
 		return nil, errors.New("the stock is too small: less than 1 is left after the margin")
 	}
-	return &tank{level: int64(most * set.StartPercent / 100), most: int64(most),
+	return &tank{level: int64(most * set.StartPercent / 100), most: int64(most), lowest: -int64(most),
 		speed: uint64(perMinute) * uint64(100-set.MarginPercent), last: now}, nil
 }
 
@@ -145,7 +184,7 @@ func (t *tank) refill(now time.Time) {
 }
 
 // change adds to the level, or takes from it. cut tells that the level would
-// have gone below minus one full tank.
+// have gone below the lowest one.
 func (t *tank) change(by int64) (cut bool) {
 	if t == nil {
 		return false
@@ -154,8 +193,8 @@ func (t *tank) change(by int64) (cut bool) {
 	switch {
 	case t.level >= t.most:
 		t.level, t.part = t.most, 0
-	case t.level < -t.most:
-		t.level, cut = -t.most, true
+	case t.level < t.lowest:
+		t.level, cut = t.lowest, true
 	}
 	return cut
 }

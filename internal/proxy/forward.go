@@ -67,6 +67,7 @@ func (s *Server) send(ctx context.Context, r *http.Request, body []byte, res *re
 	}
 
 	res.sent = true // from here on the provider may do the work
+	res.run.Sent()
 	in, err := s.sender.RoundTrip(out)
 	if err != nil {
 		return nil, err

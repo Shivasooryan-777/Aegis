@@ -1,7 +1,8 @@
 // Package proxy receives requests from apps and passes them to the provider.
 //
 // Requests wait in a bounded queue for their turn, by priority and tenant, and
-// for enough tokens. There is no run guard, retries or breaker yet.
+// for enough tokens. Agent runs have a budget, and agents that repeat themselves
+// are stopped. There are no retries or breaker yet.
 package proxy
 
 import (
@@ -18,6 +19,7 @@ import (
 
 	"github.com/Shivasooryan-777/Aegis/internal/budget"
 	"github.com/Shivasooryan-777/Aegis/internal/config"
+	"github.com/Shivasooryan-777/Aegis/internal/runguard"
 	"github.com/Shivasooryan-777/Aegis/internal/scheduler"
 )
 
@@ -35,6 +37,7 @@ type Server struct {
 	sender    http.RoundTripper // the transport, unless a test replaces it
 	queue     *scheduler.Scheduler
 	budget    *budget.Budget // the queue uses it, under the queue's lock
+	runs      *runguard.Guard
 	replyTime time.Duration
 	calls     context.Context // cancelled when AEGIS stops
 	atOnce    atomic.Int64
@@ -46,11 +49,11 @@ func New(calls context.Context, cfg config.Config, log *slog.Logger) (*Server, e
 	if err != nil {
 		return nil, err
 	}
-	limits, err := budget.New(budget.Settings{
-		TokensPerMinute: cfg.TokensPerMinute, TokenStock: cfg.TokenStock,
-		RequestsPerMinute: cfg.RequestsPerMinute, RequestStock: cfg.RequestStock,
-		MarginPercent: cfg.LimitMarginPercent, StartPercent: cfg.StartStockPercent,
-	}, time.Now())
+	limits, err := budget.New(cfg.Limits(), time.Now())
+	if err != nil {
+		return nil, err
+	}
+	runs, err := runguard.New(cfg.Runs(), time.Now)
 	if err != nil {
 		return nil, err
 	}
@@ -68,7 +71,7 @@ func New(calls context.Context, cfg config.Config, log *slog.Logger) (*Server, e
 	}
 	transport := newTransport(cfg)
 	return &Server{cfg: cfg, log: log, target: target, transport: transport, sender: transport,
-		queue: queue, budget: limits, replyTime: replyTimeout, calls: calls}, nil
+		queue: queue, budget: limits, runs: runs, replyTime: replyTimeout, calls: calls}, nil
 }
 
 // StopQueue answers every waiting request and starts no new calls. Calls that
@@ -92,6 +95,13 @@ type result struct {
 	deadline       time.Time
 	slowBody       bool          // the request did not arrive in time
 	reserved       int           // tokens
+	need           runguard.Need // the same, as input and answer
+	run            *runguard.Reservation
+	runState       runguard.State
+	runsForgotten  int
+	identical      int           // tool calls in a row, counted up to the limit
+	unread         bool          // the loop check or the added limit could not read the body
+	addedLimit     int           // the answer limit that AEGIS added; 0 if none
 	used           int           // as the provider reported
 	settled        string        // what happened to the reservation
 	usageCut       bool          // the usage was too large to believe or to pay back
@@ -130,7 +140,7 @@ func (s *Server) logResult(res *result, start time.Time) {
 	switch {
 	case res.reason == reasonSafety || res.crashedAt != "":
 		level = slog.LevelError
-	case res.usageCut || res.settled == settledUnreadable:
+	case res.usageCut || res.settled == settledUnreadable || res.unread:
 		level = slog.LevelWarn
 	}
 	// Requests refused before their labels were read are not "unlabelled".
@@ -156,6 +166,15 @@ func (s *Server) logResult(res *result, start time.Time) {
 		slog.String("priority", string(res.request.Priority)),
 		slog.Bool("no_priority_label", labelsRead && !res.request.Labelled),
 		slog.String("run_id", res.request.RunID),
+		slog.String("run_limit", string(res.runState.Limit)),
+		slog.Int("run_calls", res.runState.Calls),
+		slog.Int("run_tokens_used", res.runState.Tokens),
+		slog.Int("run_tokens_held", res.runState.Held),
+		slog.Int("run_tokens_reserved", res.runState.Reserved),
+		slog.Int("runs_forgotten", res.runsForgotten),
+		slog.Int("identical_tool_calls", res.identical),
+		slog.Bool("body_not_understood", res.unread),
+		slog.Int("max_tokens_added", res.addedLimit),
 		slog.Int64("deadline_ms", res.request.Deadline.Milliseconds()),
 		slog.String("provider_call", res.call),
 		slog.Int("provider_status", res.providerStatus),
@@ -196,12 +215,20 @@ func (s *Server) handle(w *trackedWriter, r *http.Request, res *result) {
 	res.request = labels
 	res.deadline = res.deadline.Add(labels.Deadline) // it held the time of arrival
 
+	if labels.RunID != "" {
+		res.runsForgotten = s.runs.Seen(labels.Tenant, labels.RunID)
+	}
+
 	body, no := s.readBody(w, r, res)
 	if r.Context().Err() != nil && !res.slowBody {
 		res.reason = reasonClientLeft
 		return
 	}
 	if no != nil {
+		refuse(*no)
+		return
+	}
+	if no := s.guardRun(body, res); no != nil {
 		refuse(*no)
 		return
 	}
@@ -240,6 +267,8 @@ var classes = map[config.Priority]scheduler.Class{
 // waitAndCall waits for a turn and makes the call. The place is given back
 // when this function ends, however it ends, and before the app gets its reply.
 func (s *Server) waitAndCall(r *http.Request, body []byte, res *result) (*answer, *refusal) {
+	var got *answer
+	defer func() { s.settleRun(got, res) }() // also after a crash; the place is given back first
 	// Waiting always follows the client's own signal, even when the setting
 	// for cancelling calls is off.
 	ticket, waited, err := s.queue.AdmitBefore(r.Context(), scheduler.Request{
@@ -256,7 +285,6 @@ func (s *Server) waitAndCall(r *http.Request, body []byte, res *result) (*answer
 	case err != nil:
 		return nil, clientLeft()
 	}
-	var got *answer
 	ending := scheduler.ClientStayed
 	defer func() { s.finish(ticket, got, res, ending) }() // also after a crash
 	res.turn, res.blocked = ticket.Turn(), ticket.Blocked()
@@ -326,10 +354,15 @@ func (s *Server) readBody(w *trackedWriter, r *http.Request, res *result) ([]byt
 		}
 		return nil, &refusal{status: http.StatusBadRequest, reason: reason, message: err.Error()}
 	}
-	res.reserved, err = estimate(body, s.cfg.DefaultAnswerTokens)
+	if res.request.RunID != "" {
+		body = s.addLimit(w, body, res)
+	}
+	res.need.Input, res.need.Answer, err = estimateParts(body, s.cfg.DefaultAnswerTokens)
 	if err != nil {
 		return nil, &refusal{status: http.StatusBadRequest, reason: reasonBadRequest, message: err.Error()}
 	}
+	res.need.Answer = max(res.need.Answer, res.addedLimit)
+	res.reserved = min(res.need.Input+res.need.Answer, mostTokens)
 	return body, s.tooManyTokens(res)
 }
 

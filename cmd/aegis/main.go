@@ -78,8 +78,14 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, grace time.Du
 	if cfg.TokensPerMinute == 0 {
 		log.Warn("the token budget is off: tokens_per_minute is 0")
 	}
+	if refill, tooLong := cfg.DebtOutlastsChat(); tooLong {
+		log.Warn("after many estimates that are too low, live chat could wait longer than its deadline: refilling the token stock from its lowest level takes too long",
+			"refill", refill.String(), "interactive_deadline", time.Duration(cfg.Deadlines.Interactive).String())
+	}
 	log.Info("aegis started", "address", listener.Addr().String(), "cancel_when_client_leaves", cfg.CancelWhenClientLeaves,
-		"max_calls_at_once", cfg.MaxCallsAtOnce, "places_kept_for_chat", cfg.PlacesKeptForChat, "tokens_per_minute", cfg.TokensPerMinute, "memory_limit_mib", debug.SetMemoryLimit(-1)>>20)
+		"max_calls_at_once", cfg.MaxCallsAtOnce, "places_kept_for_chat", cfg.PlacesKeptForChat, "tokens_per_minute", cfg.TokensPerMinute,
+		"run_max_calls", cfg.RunBudget.MaxCalls, "run_max_tokens", cfg.RunBudget.MaxTokens, "run_rules", len(cfg.RunRules), "identical_tool_calls", cfg.IdenticalToolCalls,
+		"memory_limit_mib", debug.SetMemoryLimit(-1)>>20)
 
 	failed := make(chan error, 1)
 	go func() { failed <- srv.Serve(listener) }()

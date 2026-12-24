@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/Shivasooryan-777/Aegis/internal/budget"
+	"github.com/Shivasooryan-777/Aegis/internal/runguard"
 )
 
 // Priority says how urgent a request is.
@@ -74,6 +75,28 @@ type QueueLengths struct {
 	Batch       int `json:"batch"`
 }
 
+// RunBudget is what one agent run may use.
+type RunBudget struct {
+	MaxCalls  int      `json:"max_calls"`
+	MaxTokens int      `json:"max_tokens"`
+	MaxTime   Duration `json:"max_time"`
+}
+
+// RunRule gives some runs of a tenant their own budget. Without a start text it
+// is for all runs of the tenant. A number that is left out comes from the
+// tenant's own rule, or else from run_budget.
+type RunRule struct {
+	Tenant     string `json:"tenant"`
+	StartsWith string `json:"run_id_starts_with"`
+	RunBudget
+}
+
+// The answer limits that AEGIS can add to a request.
+const (
+	FieldMaxTokens     = "max_tokens"
+	FieldMaxCompletion = "max_completion_tokens"
+)
+
 // Config is every setting. The names in quotes are the names in the file.
 type Config struct {
 	Port                   int               `json:"port"`
@@ -96,6 +119,15 @@ type Config struct {
 	DefaultAnswerTokens    int               `json:"default_answer_tokens"`     // reserved if the request sets no limit
 	PauseWithoutRetryAfter Duration          `json:"pause_without_retry_after"` // after a provider 429
 	LongestProviderPause   Duration          `json:"longest_provider_pause"`
+	DeepestTokenDebt       Duration          `json:"deepest_token_debt"`   // as the time it takes to refill
+	CallDebtPercent        int               `json:"call_debt_percent"`    // of a full tank, for one call
+	RunBudget              RunBudget         `json:"run_budget"`           // for each agent run
+	RunRules               []RunRule         `json:"run_rules"`            // the longest match wins
+	RunForgottenAfter      Duration          `json:"run_forgotten_after"`  // without a call
+	MaxRuns                int               `json:"max_runs"`             // remembered at once
+	IdenticalToolCalls     int               `json:"identical_tool_calls"` // in a row, then refuse; 0 switches the check off
+	UserMessageResetsLoop  bool              `json:"user_message_resets_loop"`
+	AddedLimitField        string            `json:"added_limit_field"` // for requests in a run without a limit
 	QueueLengths           QueueLengths      `json:"queue_lengths"`
 	MaxRequestsAtOnce      int               `json:"max_requests_at_once"` // laptop safety stop
 	MaxIdleConnections     int               `json:"max_idle_connections"`
@@ -128,6 +160,15 @@ func Default() Config {
 		DefaultAnswerTokens:    1024,
 		PauseWithoutRetryAfter: Duration(time.Second),
 		LongestProviderPause:   Duration(time.Minute),
+		DeepestTokenDebt:       Duration(20 * time.Second),
+		CallDebtPercent:        100,
+		RunBudget:              RunBudget{MaxCalls: 100, MaxTokens: 200_000, MaxTime: Duration(30 * time.Minute)},
+		RunRules:               []RunRule{},
+		RunForgottenAfter:      Duration(30 * time.Minute),
+		MaxRuns:                10_000,
+		IdenticalToolCalls:     5,
+		UserMessageResetsLoop:  true,
+		AddedLimitField:        FieldMaxTokens,
 		QueueLengths:           QueueLengths{Interactive: 50, Agent: 50, Batch: 100},
 		MaxRequestsAtOnce:      260,
 		MaxIdleConnections:     50,
@@ -210,6 +251,7 @@ func (c Config) Validate() error {
 	check(c.AgentStartsPerBatch > 0 && c.AgentStartsPerBatch <= 100, "agent_starts_per_batch_start must be from 1 to 100")
 	check(c.TokensKeptForChat >= 0, "tokens_kept_for_chat must be 0 or more")
 	c.checkLimits(check)
+	c.checkRuns(check)
 	for _, length := range []int{c.QueueLengths.Interactive, c.QueueLengths.Agent, c.QueueLengths.Batch} {
 		check(length > 0 && length <= 1000, "every length in queue_lengths must be from 1 to 1000")
 	}
@@ -247,6 +289,63 @@ func (c Config) checkLimits(check func(ok bool, format string, args ...any)) {
 	check(c.PauseWithoutRetryAfter > 0, "pause_without_retry_after must be above 0")
 	check(c.LongestProviderPause >= c.PauseWithoutRetryAfter && c.LongestProviderPause <= Duration(time.Hour),
 		"longest_provider_pause must be at least pause_without_retry_after and at most 1h")
+	check(c.DeepestTokenDebt > 0 && c.DeepestTokenDebt <= Duration(time.Hour), "deepest_token_debt must be above 0 and at most 1h")
+	check(c.CallDebtPercent > 0 && c.CallDebtPercent <= 1000, "call_debt_percent must be from 1 to 1000")
+}
+
+// checkRuns checks the budgets of agent runs and the loop check.
+func (c Config) checkRuns(check func(ok bool, format string, args ...any)) {
+	const most = runguard.MaxNumber
+	b := c.RunBudget
+	check(b.MaxCalls > 0 && b.MaxCalls <= most, "run_budget: max_calls must be from 1 to %d", most)
+	check(b.MaxTokens > c.DefaultAnswerTokens && b.MaxTokens <= most, "run_budget: max_tokens must be above default_answer_tokens and at most %d", most)
+	check(b.MaxTime > 0 && b.MaxTime <= Duration(24*time.Hour), "run_budget: max_time must be above 0 and at most 24h")
+	check(len(c.RunRules) <= 1000, "there can be at most 1000 run_rules")
+	type match struct{ tenant, start string }
+	seen := map[match]bool{}
+	for i, r := range c.RunRules {
+		check(ValidTenant(r.Tenant), "run_rules, number %d: tenant: %s", i+1, TenantRule)
+		check(ValidRunID(r.StartsWith), "run_rules, number %d: run_id_starts_with: %s", i+1, RunIDRule)
+		check(r.RunBudget != RunBudget{}, "run_rules, number %d sets no budget", i+1)
+		check(r.MaxCalls >= 0 && r.MaxCalls <= most, "run_rules, number %d: max_calls must be from 1 to %d", i+1, most)
+		check(r.MaxTokens == 0 || (r.MaxTokens > c.DefaultAnswerTokens && r.MaxTokens <= most), "run_rules, number %d: max_tokens must be above default_answer_tokens and at most %d", i+1, most)
+		check(r.MaxTime >= 0 && r.MaxTime <= Duration(24*time.Hour), "run_rules, number %d: max_time must be above 0 and at most 24h", i+1)
+		check(!seen[match{r.Tenant, r.StartsWith}], "run_rules, number %d is for the same runs as an earlier one", i+1)
+		seen[match{r.Tenant, r.StartsWith}] = true
+	}
+	check(c.RunForgottenAfter >= Duration(time.Second) && c.RunForgottenAfter <= Duration(24*time.Hour), "run_forgotten_after must be from 1s to 24h")
+	check(c.MaxRuns > 0 && c.MaxRuns <= 100_000, "max_runs must be from 1 to 100000")
+	check(c.IdenticalToolCalls == 0 || (c.IdenticalToolCalls >= 2 && c.IdenticalToolCalls <= 100), "identical_tool_calls must be from 2 to 100, or 0 for no check")
+	check(c.AddedLimitField == FieldMaxTokens || c.AddedLimitField == FieldMaxCompletion, "added_limit_field must be %s or %s", FieldMaxTokens, FieldMaxCompletion)
+}
+
+// Limits are the settings of the token and request budget.
+func (c Config) Limits() budget.Settings {
+	return budget.Settings{
+		TokensPerMinute: c.TokensPerMinute, TokenStock: c.TokenStock,
+		RequestsPerMinute: c.RequestsPerMinute, RequestStock: c.RequestStock,
+		MarginPercent: c.LimitMarginPercent, StartPercent: c.StartStockPercent,
+		Debt: time.Duration(c.DeepestTokenDebt), CallDebtPercent: c.CallDebtPercent,
+	}
+}
+
+// Runs are the settings of the run guard.
+func (c Config) Runs() runguard.Settings {
+	budgetOf := func(b RunBudget) runguard.Budget {
+		return runguard.Budget{Calls: b.MaxCalls, Tokens: b.MaxTokens, Time: time.Duration(b.MaxTime)}
+	}
+	set := runguard.Settings{Default: budgetOf(c.RunBudget), Idle: time.Duration(c.RunForgottenAfter), MaxRuns: c.MaxRuns}
+	for _, r := range c.RunRules {
+		set.Rules = append(set.Rules, runguard.Rule{Tenant: r.Tenant, Prefix: r.StartsWith, Budget: budgetOf(r.RunBudget)})
+	}
+	return set
+}
+
+// DebtOutlastsChat tells whether the deepest token debt takes as long to refill
+// as live chat may wait. All chat could then miss its deadline.
+func (c Config) DebtOutlastsChat() (refill time.Duration, tooLong bool) {
+	refill = c.Limits().LongestDebt()
+	return refill, refill >= time.Duration(c.Deadlines.Interactive)
 }
 
 func (c Config) checkProviderURL() error {
@@ -267,6 +366,14 @@ func (c Config) checkProviderURL() error {
 		return errors.New("provider_url points back at AEGIS itself")
 	}
 	return nil
+}
+
+// RunIDRule explains ValidRunID.
+const RunIDRule = "at most 128 plain characters without spaces"
+
+// ValidRunID reports whether id can be a run ID, or its start. Empty is fine.
+func ValidRunID(id string) bool {
+	return len(id) <= 128 && !strings.ContainsFunc(id, func(r rune) bool { return r <= ' ' || r > '~' })
 }
 
 // TenantRule explains ValidTenant.

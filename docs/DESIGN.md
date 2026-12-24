@@ -53,7 +53,8 @@ A package is a folder of Go code with one job. The four that make decisions (`sc
 | `internal/proxy` | Read requests, call each part in order, forward to the provider, write answers | `Server`, `Request` (tenant, priority, run ID, deadline, estimate) | Decide who goes next, log prompts or keys |
 | `internal/scheduler` | Queue, turn order and places in progress | `Scheduler`, `Ticket` (one waiting request), `Class` (`interactive`, `agent`, `batch`) | Know about HTTP, grow without limit |
 | `internal/budget` | Requests and tokens per minute | `Budget`, `Settings` | Know about priorities or runs |
-| `internal/runguard` | Per-run budgets and loop detection | `Guard`, `Run`, `ToolCall` | Keep the text of tool calls after checking them |
+| `internal/runguard` | Per-run budgets and loop detection | `Guard`, `Reservation`, `Budget`, `Rule` | Keep the text of tool calls after checking them |
+| `internal/jsonwalk` | Read a JSON body piece by piece without copying it | `Walker` | Refuse a body that the normal check accepts |
 | `internal/retry` | Retry allowance, waiting time, circuit breaker, and memory of requests that were never sent | `Allowance`, `Breaker`, `Outcome`, `Unsent` | Send anything itself, or see a request body: it is given a hash |
 | `internal/metrics` | Counters and the `/metrics` page | `Registry` | Use tenant or run names as unlimited labels |
 | `internal/config` | Settings, defaults and checks at start-up | `Config` | Hold API keys |
@@ -206,9 +207,21 @@ Think of a tank that refills steadily. Each request takes tokens out, and it wai
 
 Each reservation is settled once, together with giving back the place. Trying it a second time changes nothing.
 
-**How far the tank can go down.** Real usage can be above the estimate, so the stock can drop below zero, but never below minus one full tank (-9,500). Otherwise one absurd usage figure could stop AEGIS for hours. A figure that was cut is logged as a warning.
+**How far the tank can go down.** Real usage can be above the estimate, so the stock can drop below zero. Two limits stop one absurd usage figure from blocking AEGIS for hours. A figure that was cut is logged as a warning.
 
-- **This floor can hide debt.** If several calls at once use far more than their estimates, part of the difference is forgotten, and AEGIS then thinks it has more tokens than the provider will allow. The pause after a provider 429 is the backstop. Phase 4, Session 1 tests this.
+- **Lowest level:** 20 s of refill *(start)*, which is -38,000 tokens. It is never less deep than one full tank.
+- **One call** can add at most one full tank of debt *(start)*, 9,500 tokens. So one absurd figure costs about 5 s.
+- **Why 20 s.** Nothing starts while the tank is below zero, not even chat, and chat's deadline is 30 s. AEGIS warns at start-up if refilling from the lowest level takes as long as the interactive deadline or longer.
+- **Before Phase 4 the lowest level was one full tank (-9,500), which hid debt.** The table shows the most tokens in one minute, with 7 calls always busy and real sizes up to 10,000 tokens. The provider allows at most 130,000 (120,000 and 10,000 saved up). The figures come from the real budget code with a hand-moved clock. The pause after a provider 429 is left out, so they are the worst case.
+
+| Real use, times the estimate | -9,500 (before) | 20 s (chosen) | 30 s |
+|---|---|---|---|
+| 1 | 123,300 | 123,300 | 123,300 |
+| 1.33 | 132,202 | 132,202 | 132,202 |
+| 2 | 147,000 | 147,000 | 147,000 |
+| 4 | 230,400 | 160,000 | 160,000 |
+
+- **AEGIS still goes over the provider's limit at 1.33, 2 and 4 times,** because the calls are already running when it learns the real figure. The pause after a provider 429 is the backstop.
 - **A request without an answer limit is reserved at 1,024 but may really use more.** It is the most likely cause of such a debt.
 
 > **Go in plain words: the way of a reservation.** The proxy works out the estimate on arrival and hands it to the scheduler with the request. The scheduler takes a place and the tokens in one step, under its lock. When the call ends, the proxy says how it ended, and the scheduler gives back the place and corrects the tank in one step too. `defer` makes sure of this: it runs a function when the surrounding one ends, whatever the reason, even a crash.
@@ -240,19 +253,53 @@ Each reservation is settled once, together with giving back the place. Trying it
 
 A run is recognised by its tenant and `X-Aegis-Run-Id` together. Each run has a budget for calls, tokens and time *(start: 100 calls, 200,000 tokens, 30 minutes)*.
 
+- **Budgets for some runs.** `run_rules` in the settings give a tenant's runs, or only those whose ID starts with a given text, their own budget. The order is: longest matching rule, then the tenant's rule, then `run_budget`. A number that a rule leaves out comes from the next one in that order.
 - The check happens on arrival, before the queue. Checking and reserving are one step, so several calls sent at once cannot share the same last place.
 - Calls still waiting or in progress count in full: one call each, and the reserved tokens.
 - Every attempt that reaches the provider counts as a call, including retries. A retry that would go over the budget is not sent.
-- If the request sets no answer limit, AEGIS adds a default `max_tokens` of 1,024 *(start)* and sends it to the provider. The response carries a header saying so.
-- A run is forgotten after 30 minutes without a call. AEGIS tracks at most 10,000 runs, then refuses new ones with 503 `too_many_runs`.
+- **Time.** The clock starts when the first call of the run is accepted, so waiting counts. When time is up, new calls are refused. Calls that were accepted may finish, so a run can go over its time by one deadline.
+- **Forgetting.** A run is forgotten after 30 minutes *(start)* without a call, but never while one is waiting or in progress. Every call with the run's ID counts, also a refused one, so a run that keeps calling cannot get a fresh budget.
+- **Number of runs.** AEGIS tracks at most 10,000 runs *(start)*, then refuses new ones with 503 `too_many_runs`. `Retry-After` is the time until the next idle run is forgotten, at most 60 s. With the longest names allowed, 10,000 runs took 5.5 MiB in a test.
 
-**Example, calls.** The budget is 30 and 27 are used. The agent sends 4 at once. Three are accepted and the fourth gets 429 `run_budget`.
+**Adding an answer limit.** If a request in a run sets neither `max_tokens` nor `max_completion_tokens`, AEGIS adds 1,024 *(start)*, and the reply carries `X-Aegis-Added-Max-Tokens: 1024`.
+
+- The two limits are matched by their exact names. `Max_Tokens` does not count as a limit, because a provider may ignore it, so AEGIS adds one.
+- Every other byte of the body stays as it was. A limit that is `null` is filled in, so no field is there twice.
+- The limit is for each answer, so with `n` answers AEGIS reserves `n` times as much.
+- Some models accept only `max_completion_tokens`. The setting `added_limit_field` chooses which one is added.
+
+**How a call is settled**
+
+| How it ended | Call | Tokens |
+|---|---|---|
+| Never sent: line full, deadline or client left in line, stopping, a crash before sending | Returned | Returned |
+| Refused by the provider: 429, 5xx or any other error | Counts | Returned |
+| Answered, with usage | Counts | Replaced by the real usage |
+| Sent, but cancelled, timed out, dropped, without usage, or a crash after sending | Counts | Kept in full |
+
+Each reservation is settled once, before the agent gets its reply. A retry by AEGIS (Phase 4, Session 2) will settle the first try and then ask the guard for one more call in the same way. If that is refused, the app gets the provider's failed answer.
+
+**Final or temporary**
+
+- `run_budget` is final. It is used only if nothing can change it: time is up, the calls already sent reach the budget, or the tokens really used leave no room for this request.
+- `run_budget_reserved` is temporary. The rest of the budget is held by calls that are still waiting (for calls) or have not ended (for tokens). `Retry-After` is the same figure as for a full line (section 3.1).
+
+**Raised estimates.** An input estimate can be far too low. So the guard compares the input that the provider counted with the estimate, for the last 5 answers of the run, and raises the input part of new and open calls by the worst of them.
+
+- It never goes below the plain estimate. The answer part is not raised, because it has a real ceiling.
+- Inputs under 256 tokens count as 256 in the comparison, because every request has a few tokens of its own.
+- An answer without a valid input count (`prompt_tokens`) teaches nothing.
+- **If only the raised estimate does not fit and the run has no other call open, the call goes ahead.** Otherwise one odd answer could block a run for good, because without new answers the estimate would never come down. The cost: such a call can take the run over its budget by less than its own size. In the test it was up to 0.73 of the largest request, with real input at 4 times the estimate (section 8).
+- **If other calls are open, that refusal is `run_budget_reserved` and never `run_budget`.** A final refusal would end a healthy agent for good. `run_budget` for tokens depends on the plain estimate alone.
+- **It is for the run budget alone.** The 413 check and the token tank keep the plain estimate.
+
+**Example, calls.** The budget is 30 and 27 are used. The agent sends 4 at once. Three are accepted and the fourth gets 429 `run_budget_reserved`, because one of the three may still leave the line without being sent. If one does, its place is free again. Once all three have been sent, the refusal is final: `run_budget`.
 
 **Example, tokens.** The budget is 20,000. 17,000 are used and two calls in progress hold 1,200 each, which makes 19,400. A new call needs 1,200, which would make 20,600, so it is refused. This refusal is temporary, because the two calls may use less than they hold. The reason is `run_budget_reserved`, with `Retry-After`. If the 17,000 used were 19,000, the refusal would be final: `run_budget`.
 
 **Limits**
 
-- Tokens can go over if the input estimate is too low. With 4 calls at once, the total stays within one request as long as each estimate is low by no more than 25% of the request. Text that packs more tokens into fewer bytes could break this. The test measures it.
+- Tokens can go over if the input estimate is too low. Section 8 has the measured cases that still miss target 4.
 - A run is refused when its next call *might* not fit, even if the real answer would have been short. Budgets need room for one full-size answer.
 
 ### 3.6 Loop detection
@@ -260,7 +307,7 @@ A run is recognised by its tenant and `X-Aegis-Run-Id` together. Each run has a 
 AEGIS looks for repeated **tool calls**. It does not compare messages, because an agent's messages grow on every turn. The agent sends its whole conversation each time, so the evidence is already in the request:
 
 1. Walk through the conversation and list the tool calls the model made, in order.
-2. Rewrite each call's arguments in one standard form: parsed as JSON, keys sorted, extra spaces removed. Arguments that are not valid JSON are compared as they are.
+2. Rewrite the arguments of the last few calls in one standard form: keys sorted, extra spaces removed. Numbers are never converted, because large ones would be rounded. Arguments that are not valid JSON, have duplicate names or are longer than 64 KiB are compared as they are.
 3. Count how many calls at the end of the list have the same tool name and the same arguments.
 4. If the count reaches the setting (5 by default), refuse with 429 `loop_detected`.
 
@@ -277,6 +324,11 @@ A new message from the user resets the count, because a person has stepped in. T
 | 5 to 7 | `grep` | same again | 5 |
 
 The request carrying call 7 is refused. If the agent sends it again it is refused again, because the conversation still ends the same way.
+
+- **Several calls in one message** count one by one, in order. The older `function_call` counts as one call, unless the message also has `tool_calls`. Call IDs are ignored.
+- **Only the role `user` resets the count.** `system`, `developer`, `tool` and assistant text do not.
+- **The check never refuses a request because it cannot read it.** It accepts duplicate names and invalid UTF-8, as the body check does. If it still cannot read a body, the request goes on and the log says `body_not_understood`.
+- **Memory:** it reads the body piece by piece and keeps nothing afterwards. A body of 1 MiB took less than 0.01 MiB more in a test.
 
 This works without a run ID. It does not catch an agent that alternates between two calls, or one that deletes its older messages. The run budget is the backstop for those.
 
@@ -355,7 +407,7 @@ Refusals are JSON with a machine-readable `reason`. Final refusals also carry `x
 | Needs more tokens than could ever be free | 413 `exceeds_token_limit` | No | No |
 | Repeated tool calls | 429 `loop_detected` | No | No |
 | Run budget used up | 429 `run_budget` | No | No |
-| Run budget held by calls in progress | 429 `run_budget_reserved` | Yes | No |
+| Run budget held by calls that are waiting or in progress | 429 `run_budget_reserved` | Yes | No |
 | Too many runs tracked | 503 `too_many_runs` | Yes | No |
 | Waiting line full | 503 `queue_full` | Yes | No |
 | Breaker open | 503 `circuit_open` | Yes | No |
@@ -496,6 +548,19 @@ Each decision package also has small tests with a hand-moved clock. The examples
 - One provider call may take 60 s in all, waiting and answer together. Slow models may need a higher value. It is a setting. A longer deadline, such as 300 s for batch, does not extend a single call.
 - AEGIS asks for answers that are not compressed, so they take more room on the way. If a provider compresses one anyway, the app gets it unchanged, the reservation is kept in full and a warning is logged.
 - Images inside a request count as text, so their estimate is far too high. Such a request can get 413 although the provider would accept it.
+- **Target 4 for tokens is not fully met.** Two cases still go over the run budget by more than one request, both with 4 calls at once and input that is badly underestimated. The figures are from a test with an estimate of 1,000 tokens in and 100 out. They show the worst case found: tokens over the budget, and the same divided by the largest single request.
+
+| Real input, times the estimate | Estimate never raised | Raised, same kind of text throughout | Raised, the first 4 calls use up the whole budget | Raised, the text changes near the end |
+|---|---|---|---|---|
+| 1 | 0 | 0 | 0 | 0 |
+| 1.33 | 1,300 (0.91) | 330 (0.23) | 1,320 (0.92) | 1,320 (0.92) |
+| 2 | 4,000 (**1.90**) | 1,000 (0.48) | 4,000 (**1.90**) | 4,000 (**1.90**) |
+| 4 | 12,000 (**2.93**) | 3,000 (0.73) | 12,000 (**2.93**) | 12,000 (**2.93**) |
+
+- A run that had an odd answer can be made to send one call at a time near the end of its budget.
+- `added_limit_field` is one setting for all models. If an app uses models that need different fields, it has to set its own limit.
+- A run that is silent for 30 minutes and then goes on gets a fresh budget. Run IDs are trusted, so an agent that changes its ID also gets one, and a tenant that invents many IDs can fill the list of runs.
+- An agent that repeats a pair of calls is not caught by the loop check, also when both are in one message.
 - One AEGIS process. Budgets and queues are kept in memory and are lost on restart.
 - `POST /v1/chat/completions` is the one supported call. Others get 404.
 - No streaming for now.

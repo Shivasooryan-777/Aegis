@@ -19,6 +19,19 @@
   "default_answer_tokens": 1024,
   "pause_without_retry_after": "1s",
   "longest_provider_pause": "60s",
+  "deepest_token_debt": "20s",
+  "call_debt_percent": 100,
+  "run_budget": {
+    "max_calls": 100,
+    "max_tokens": 200000,
+    "max_time": "30m"
+  },
+  "run_rules": [],
+  "run_forgotten_after": "30m",
+  "max_runs": 10000,
+  "identical_tool_calls": 5,
+  "user_message_resets_loop": true,
+  "added_limit_field": "max_tokens",
   "queue_lengths": {
     "interactive": 50,
     "agent": 50,

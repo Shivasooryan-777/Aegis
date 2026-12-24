@@ -60,6 +60,12 @@ func (s *size) UnmarshalJSON(part []byte) error {
 // estimate works out how many tokens to reserve: the input, and the most that
 // the answer may use. Without a limit in the request, usual stands in for it.
 func estimate(body []byte, usual int) (int, error) {
+	input, answer, err := estimateParts(body, usual)
+	return min(input+answer, mostTokens), err
+}
+
+// estimateParts gives the input and the answer. Neither is above mostTokens.
+func estimateParts(body []byte, usual int) (input, answer int, err error) {
 	var in struct {
 		Messages       size  `json:"messages"`
 		Tools          size  `json:"tools"`
@@ -70,20 +76,20 @@ func estimate(body []byte, usual int) (int, error) {
 		N              whole `json:"n"` // answers in one request
 	}
 	if json.Unmarshal(body, &in) != nil {
-		return 0, errors.New("the body is not a valid chat request in JSON")
+		return 0, 0, errors.New("the body is not a valid chat request in JSON")
 	}
 	for name, v := range map[string]whole{"max_tokens": in.MaxTokens, "max_completion_tokens": in.MaxCompletion, "n": in.N} {
 		if v.set && (v.bad || v.n < 1) {
-			return 0, errors.New(name + " must be a whole number of at least 1")
+			return 0, 0, errors.New(name + " must be a whole number of at least 1")
 		}
 	}
-	answer := max(in.MaxTokens.n, in.MaxCompletion.n)
-	if answer == 0 {
-		answer = int64(usual)
+	each := max(in.MaxTokens.n, in.MaxCompletion.n)
+	if each == 0 {
+		each = int64(usual)
 	}
-	input := (int64(in.Messages+in.Tools+in.Functions+in.ResponseFormat) + bytesPerToken - 1) / bytesPerToken
+	size := (int64(in.Messages+in.Tools+in.Functions+in.ResponseFormat) + bytesPerToken - 1) / bytesPerToken
 	// Both factors are at most about a billion, so the product fits.
-	return int(min(input+answer*max(in.N.n, 1), mostTokens)), nil
+	return int(min(size, mostTokens)), int(min(each*max(in.N.n, 1), mostTokens)), nil
 }
 
 // How a reservation was settled, for the log.
@@ -120,6 +126,13 @@ func settlement(got *answer, sent bool) (how string, used int) {
 // usage reads the tokens that the provider counted. Some providers leave part
 // of the work out of one number, so the larger of the total and the sum counts.
 func usage(body []byte) (int, bool) {
+	used, _, ok := usageParts(body)
+	return used, ok
+}
+
+// usageParts also gives the input that the provider counted, or 0 if the answer
+// does not say.
+func usageParts(body []byte) (used, input int, ok bool) {
 	var in struct {
 		Usage struct {
 			Prompt     whole `json:"prompt_tokens"`
@@ -128,16 +141,16 @@ func usage(body []byte) (int, bool) {
 		} `json:"usage"`
 	}
 	if json.Unmarshal(body, &in) != nil {
-		return 0, false
+		return 0, 0, false
 	}
 	u := in.Usage
 	for _, v := range []whole{u.Prompt, u.Completion, u.Total} {
 		if v.bad || v.n < 0 {
-			return 0, false
+			return 0, 0, false
 		}
 	}
-	used := max(u.Total.n, u.Prompt.n+u.Completion.n)
-	return int(min(used, mostTokens)), used > 0
+	all := max(u.Total.n, u.Prompt.n+u.Completion.n)
+	return int(min(all, mostTokens)), int(u.Prompt.n), all > 0
 }
 
 // pause is how long nothing may start after a provider's 429.

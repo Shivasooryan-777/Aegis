@@ -20,7 +20,6 @@ const (
 	headerDeadline = "X-Aegis-Deadline-Ms"
 
 	defaultTenant = "default"
-	maxRunIDBytes = 128
 	maxDeadlineMs = 3_600_000 // one hour
 )
 
@@ -73,8 +72,8 @@ func readLabels(h http.Header, pathTenant string, cfg config.Config) (Request, e
 	}
 
 	q.RunID = h.Get(headerRunID)
-	if len(q.RunID) > maxRunIDBytes || strings.ContainsFunc(q.RunID, notPlain) {
-		return Request{}, fmt.Errorf("%s must be at most %d plain characters without spaces", headerRunID, maxRunIDBytes)
+	if !config.ValidRunID(q.RunID) {
+		return Request{}, fmt.Errorf("%s must be %s", headerRunID, config.RunIDRule)
 	}
 
 	q.Deadline = cfg.Deadlines.For(q.Priority)
@@ -87,8 +86,6 @@ func readLabels(h http.Header, pathTenant string, cfg config.Config) (Request, e
 	}
 	return q, nil
 }
-
-func notPlain(r rune) bool { return r <= ' ' || r > '~' }
 
 var errStreaming = errors.New("streaming is not supported yet; send the request without \"stream\": true")
 
