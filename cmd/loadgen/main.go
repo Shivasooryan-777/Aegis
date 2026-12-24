@@ -291,6 +291,6 @@ func (r *Result) print(w io.Writer) {
 	}
 	fmt.Fprintf(w, "batch: %d finished, %d tokens, %.1f%% of the %d left over, longest gap %v\n", m.Batch.Finished, m.Batch.Tokens, m.Batch.Percent, m.Batch.LeftoverRoom, m.Batch.LongestGap)
 	l := m.Leaving
-	fmt.Fprintf(w, "clients that left during a call %v: provider stopped after median %.2f ms, longest %.2f ms, %d over 1 s | in line: %d, %d of them still reached the provider | between tries: %d\n",
-		l.DuringCall, l.Median, l.Longest, l.OverLimit, l.InLine, l.ReachedLater, l.BetweenTries)
+	fmt.Fprintf(w, "clients that left during a call %v: provider stopped after shortest %.2f ms, median %.2f ms, longest %.2f ms, %d over 1 s | in line: %d, %d of them still reached the provider | between tries: %d\n",
+		l.DuringCall, l.Shortest, l.Median, l.Longest, l.OverLimit, l.InLine, l.ReachedLater, l.BetweenTries)
 }

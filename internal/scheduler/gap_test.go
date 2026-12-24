@@ -54,11 +54,11 @@ const (
 	runs      = 70 // with other random numbers, for each kind of chat
 )
 
-func (g gapCase) run(t *testing.T, seed uint64, kind chatKind, real bool) gapResult {
+func (g gapCase) run(t *testing.T, seed uint64, kind chatKind, real bool, kept int) gapResult {
 	random := rand.New(rand.NewPCG(seed, 1))
 	b := newTable(t, 0, nil) // the tank starts empty
 	if real {
-		b, _ = realTable(t, 0, nil)
+		b, _ = realTable(t, 0, func(s *Settings) { s.KeptPlaces = kept })
 	}
 	zero := b.clock.now
 	result := gapResult{seed: seed, chat: kind}
@@ -174,19 +174,24 @@ var gapCases = []gapCase{
 	{"batch clients leave, agent requests of 5,500 tokens, 26 batch workers", 5500, 26, true},
 }
 
-func TestBatchGap(t *testing.T) { testBatchGap(t, false) }
+func TestBatchGap(t *testing.T) { testBatchGap(t, false, 4) }
 
 // The same with the real budget, which settles what each call really used.
-func TestBatchGapWithBudget(t *testing.T) { testBatchGap(t, true) }
+func TestBatchGapWithBudget(t *testing.T) { testBatchGap(t, true, 4) }
 
-func testBatchGap(t *testing.T, real bool) {
+// And with the default of 3 places kept for chat. The figures are the same as
+// with 4: chat is always waiting here, so agents and batch start only when they
+// are overdue, and overdue work may take a kept place.
+func TestBatchGapWithThreeKept(t *testing.T) { testBatchGap(t, true, 3) }
+
+func testBatchGap(t *testing.T, real bool, kept int) {
 	for _, g := range gapCases {
 		t.Run(g.name, func(t *testing.T) {
 			var worst gapResult
 			var waits []time.Duration
 			for seed := range uint64(runs) {
 				for kind := range chatKinds {
-					r := g.run(t, seed, kind, real)
+					r := g.run(t, seed, kind, real, kept)
 					waits = append(waits, r.chatWaits...)
 					if r.longest > worst.longest {
 						worst = r

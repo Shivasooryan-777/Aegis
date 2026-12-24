@@ -120,10 +120,10 @@ func TestOverdueThroughTheProxy(t *testing.T) {
 	}
 }
 
-// The default settings keep 4 of 7 places for chat.
+// With 4 of 7 places kept for chat, batch gets the other 3.
 func TestPlacesKeptForChat(t *testing.T) {
 	p := holdingProvider(t)
-	a := start(t, p.URL, nil)
+	a := start(t, p.URL, func(c *config.Config) { c.PlacesKeptForChat = 4 })
 	var done []chan outcome
 	for range 4 {
 		done = append(done, ask(t.Context(), a.url, "batch", config.Batch))

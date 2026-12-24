@@ -65,7 +65,7 @@ AEGIS holds no provider key. It passes on the `Authorization` header it receives
 
 **Headers.** AEGIS forwards all request headers except `X-Aegis-*` and the connection-level ones, such as `Connection`, `Keep-Alive`, `Transfer-Encoding` and `Upgrade`. One header is changed: if the app sends `Accept-Encoding`, AEGIS sends `Accept-Encoding: identity` instead, which asks for an answer that is not compressed. AEGIS has to read the token usage in it. If the app sends no such header, none is added.
 
-It must never read `X-Mock-*` headers. The test tools use them, and AEGIS must not be able to tell a test from real traffic.
+AEGIS must never read `X-Mock-*` headers. The test tools use them, and AEGIS must not be able to tell a test from real traffic.
 
 > **Go in plain words: mutex.** A mutex is a lock on shared data. A goroutine takes the lock, makes its change and releases it, so two requests cannot both take the last free place. AEGIS never waits for the network while holding one.
 
@@ -144,7 +144,7 @@ The log says why each request went next: `turn` is `overdue`, `chat` or `share`.
 
 > **Go in plain words: `time.AfterFunc`.** It runs a function after a set time, in a goroutine of its own. The scheduler uses one as its alarm clock, so nothing has to check again and again.
 
-**Example.** The cap is 7 places with 4 kept for chat, so agents and batch can use 3. In progress: 2 chat, 1 agent, 2 batch. Waiting: 1 chat (400 tokens), 1 agent (700), 1 batch (1,200). Stock: 6,000 tokens.
+**Example.** The cap is 7 places. 4 are kept for chat in this example only (the default is 3), so agents and batch can use 3. In progress: 2 chat, 1 agent, 2 batch. Waiting: 1 chat (400 tokens), 1 agent (700), 1 batch (1,200). Stock: 6,000 tokens.
 
 - The chat request starts. Stock is now 5,600.
 - The agent request waits, because agents and batch already use their 3 places.
@@ -152,13 +152,14 @@ The log says why each request went next: `turn` is `overdue`, `chat` or `share`.
 
 ### 3.3 Cap on answers in progress
 
-- One setting caps the provider calls running at once *(start: 7)*. Another keeps some of those places for chat *(start: 4)*.
+- One setting caps the provider calls running at once *(start: 7)*. Another keeps some of those places for chat *(start: 3)*.
+- **Why 3.** It was 4 until Phase 3, Session 3. The value was chosen with one trial of each setting, both with seed 101, and a rule fixed before the runs: use 3 if its run is valid, chat p95 is at most 1.5 times that of chat alone (2.927 s), no chat is refused outside the bad period and batch gets a higher share than with 4. The result was a chat p95 of 2.258 s and a batch share of 70.2%, against 2.099 s and 50.4% with 4. Seed 101 is not used for the final comparison.
 - The kept places must be fewer than the cap, or AEGIS refuses to start: agents and batch need at least one.
 - Chat can use every place. Agents and batch together can use the places not kept for chat. Overdue work may take any free place.
 - After a cancellation, AEGIS frees the place once it has closed the connection. The provider may notice a moment later, so it may briefly count 8 calls with a cap of 7.
 - The starting values were chosen knowing that the simulated provider slows down above 7 answers at once. Results must say so. With a real provider, the user has to find a good value.
 
-**Example.** 3 batch requests are running and the other 4 places are empty. A fourth batch request waits, even though there is room. A chat user arriving now starts at once.
+**Example.** 4 places are kept for chat in this example only (the default is 3). 3 batch requests are running and the other 4 places are empty. A fourth batch request waits, even though there is room. A chat user arriving now starts at once.
 
 ### 3.4 Budget: tokens and requests per minute
 
@@ -445,6 +446,8 @@ So 14.5 s is an estimate for the normal case, not a guarantee.
 | The same | 26 | 10.65 s | 10.65 s | 5.13 / 3.88 s |
 | Every other batch client leaves, agents 5,500 | 1 | 17.19 s | **16.50 s** | 7.46 / 5.59 s |
 | The same | 26 | 13.01 s | 12.34 s | 7.66 / 5.87 s |
+
+**And with 3 places kept for chat, the default since then:** every figure is the same as with 4. In this test chat is always waiting, so agents and batch start only on overdue turns, and those may take a kept place. The number of kept places therefore cannot matter here, and this test does not show what it does. In a separate check with 2 chat requests a second, it did change how often agents and batch started, and the longest gap of each case was still the same with 3 as with 4.
 
 - **These figures come from a random search. They are not a proof,** and a worse case may exist.
 - **Large agent requests stayed under 15 s.** The sum above is too cautious: the tank refills while a request waits for a place.

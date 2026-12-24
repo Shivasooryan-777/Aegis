@@ -17,6 +17,7 @@ type leave struct {
 // Leaving is target 3: how soon the provider stops after a client has left.
 type Leaving struct {
 	DuringCall map[string]int `json:"left_during_a_call"` // by kind of traffic
+	Shortest   float64        `json:"shortest_ms"`
 	Longest    float64        `json:"longest_ms"`
 	Median     float64        `json:"median_ms"`
 	OverLimit  int            `json:"over_1_s"`
@@ -75,7 +76,7 @@ func seeLeaving(left []leave, records []Record, zero int64) Leaving {
 	}
 	if n := len(gaps); n > 0 {
 		round := func(ms float64) float64 { return math.Round(ms*100) / 100 }
-		l.Longest, l.Median = round(gaps[n-1]), round(gaps[(n-1)/2])
+		l.Shortest, l.Median, l.Longest = round(gaps[0]), round(gaps[(n-1)/2]), round(gaps[n-1])
 	}
 	return l
 }

@@ -115,7 +115,7 @@ func Default() Config {
 		MaxBodyBytes:           1 << 20,
 		MaxAnswerBytes:         2 << 20,
 		MaxCallsAtOnce:         7,
-		PlacesKeptForChat:      4,
+		PlacesKeptForChat:      3,
 		OverdueAfter:           Duration(5 * time.Second),
 		AgentStartsPerBatch:    2,
 		TokensKeptForChat:      4000,

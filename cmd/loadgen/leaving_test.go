@@ -22,7 +22,7 @@ func TestSeeLeaving(t *testing.T) {
 		{"batch", "never there", 2, 2.001, true}, {"chat", "after a failed try", 2, 2.001, false},
 		{"batch", "later", 2, 2.001, true},
 	}, records, 0)
-	if l.DuringCall["chat"] != 2 || l.DuringCall["batch"] != 1 || l.Longest != 2000 || l.Median != 0.3 || l.OverLimit != 1 ||
+	if l.DuringCall["chat"] != 2 || l.DuringCall["batch"] != 1 || l.Longest != 2000 || l.Shortest != 0.1 || l.Median != 0.3 || l.OverLimit != 1 ||
 		l.InLine != 2 || l.ReachedLater != 1 || l.BetweenTries != 1 {
 		t.Errorf("got %+v", l)
 	}
