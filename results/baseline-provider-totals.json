@@ -1,0 +1,521 @@
+{
+ "chat-seed1": {
+  "valid": true,
+  "problems": [],
+  "complete": true,
+  "seed": 1,
+  "started_ns": 737080687713900,
+  "now_ns": 737197081046800,
+  "in_progress": 0,
+  "most_in_progress": 10,
+  "safety_cap_hits": 0,
+  "unlabelled": 0,
+  "records_kept": 274,
+  "records_dropped": 0,
+  "token_stock": 10000,
+  "token_stock_max": 10000,
+  "tokens_per_minute": 120000,
+  "tokens_at_start": 10000,
+  "tokens_refillable": 232786.66580000002,
+  "all": {
+   "arrivals": 274,
+   "originals": 233,
+   "repeats": 41,
+   "accepted": 274,
+   "finished": 199,
+   "tokens_charged": 86084,
+   "largest_request_tokens": 547
+  },
+  "by_outcome": {
+   "cancelled": 22,
+   "failed": 53,
+   "finished": 199
+  },
+  "by_kind": {
+   "chat": {
+    "arrivals": 274,
+    "originals": 233,
+    "repeats": 41,
+    "accepted": 274,
+    "finished": 199,
+    "tokens_charged": 86084,
+    "largest_request_tokens": 547
+   }
+  },
+  "by_run": {}
+ },
+ "chat-seed2": {
+  "valid": true,
+  "problems": [],
+  "complete": true,
+  "seed": 2,
+  "started_ns": 737318328156600,
+  "now_ns": 737434091823400,
+  "in_progress": 0,
+  "most_in_progress": 12,
+  "safety_cap_hits": 0,
+  "unlabelled": 0,
+  "records_kept": 265,
+  "records_dropped": 0,
+  "token_stock": 10000,
+  "token_stock_max": 10000,
+  "tokens_per_minute": 120000,
+  "tokens_at_start": 10000,
+  "tokens_refillable": 231527.33359999998,
+  "all": {
+   "arrivals": 265,
+   "originals": 224,
+   "repeats": 41,
+   "accepted": 265,
+   "finished": 198,
+   "tokens_charged": 83744,
+   "largest_request_tokens": 532
+  },
+  "by_outcome": {
+   "cancelled": 13,
+   "failed": 54,
+   "finished": 198
+  },
+  "by_kind": {
+   "chat": {
+    "arrivals": 265,
+    "originals": 224,
+    "repeats": 41,
+    "accepted": 265,
+    "finished": 198,
+    "tokens_charged": 83744,
+    "largest_request_tokens": 532
+   }
+  },
+  "by_run": {}
+ },
+ "chat-seed3": {
+  "valid": true,
+  "problems": [],
+  "complete": true,
+  "seed": 3,
+  "started_ns": 737555286418400,
+  "now_ns": 737671237549900,
+  "in_progress": 0,
+  "most_in_progress": 9,
+  "safety_cap_hits": 0,
+  "unlabelled": 0,
+  "records_kept": 279,
+  "records_dropped": 0,
+  "token_stock": 10000,
+  "token_stock_max": 10000,
+  "tokens_per_minute": 120000,
+  "tokens_at_start": 10000,
+  "tokens_refillable": 231902.263,
+  "all": {
+   "arrivals": 279,
+   "originals": 240,
+   "repeats": 39,
+   "accepted": 279,
+   "finished": 211,
+   "tokens_charged": 92540,
+   "largest_request_tokens": 541
+  },
+  "by_outcome": {
+   "cancelled": 21,
+   "failed": 47,
+   "finished": 211
+  },
+  "by_kind": {
+   "chat": {
+    "arrivals": 279,
+    "originals": 240,
+    "repeats": 39,
+    "accepted": 279,
+    "finished": 211,
+    "tokens_charged": 92540,
+    "largest_request_tokens": 541
+   }
+  },
+  "by_run": {}
+ },
+ "all-seed1": {
+  "valid": true,
+  "problems": [],
+  "complete": true,
+  "seed": 1,
+  "started_ns": 737197285848800,
+  "now_ns": 737317359007700,
+  "in_progress": 0,
+  "most_in_progress": 44,
+  "safety_cap_hits": 0,
+  "unlabelled": 0,
+  "records_kept": 3152,
+  "records_dropped": 0,
+  "token_stock": 10000,
+  "token_stock_max": 10000,
+  "tokens_per_minute": 120000,
+  "tokens_at_start": 10000,
+  "tokens_refillable": 240146.3178,
+  "all": {
+   "arrivals": 3152,
+   "originals": 1256,
+   "repeats": 1896,
+   "accepted": 518,
+   "finished": 354,
+   "tokens_charged": 239747,
+   "largest_request_tokens": 1280
+  },
+  "by_outcome": {
+   "cancelled": 46,
+   "failed": 118,
+   "finished": 354,
+   "rate_limited": 2634
+  },
+  "by_kind": {
+   "agent-healthy-repeats": {
+    "arrivals": 33,
+    "originals": 18,
+    "repeats": 15,
+    "accepted": 17,
+    "finished": 15,
+    "tokens_charged": 10108,
+    "largest_request_tokens": 1011
+   },
+   "agent-healthy-varies": {
+    "arrivals": 38,
+    "originals": 19,
+    "repeats": 19,
+    "accepted": 19,
+    "finished": 12,
+    "tokens_charged": 7270,
+    "largest_request_tokens": 838
+   },
+   "agent-loop": {
+    "arrivals": 55,
+    "originals": 25,
+    "repeats": 30,
+    "accepted": 18,
+    "finished": 14,
+    "tokens_charged": 9100,
+    "largest_request_tokens": 934
+   },
+   "agent-over-budget": {
+    "arrivals": 125,
+    "originals": 74,
+    "repeats": 51,
+    "accepted": 73,
+    "finished": 60,
+    "tokens_charged": 21333,
+    "largest_request_tokens": 380
+   },
+   "batch": {
+    "arrivals": 2546,
+    "originals": 889,
+    "repeats": 1657,
+    "accepted": 156,
+    "finished": 76,
+    "tokens_charged": 116312,
+    "largest_request_tokens": 1280
+   },
+   "chat": {
+    "arrivals": 355,
+    "originals": 231,
+    "repeats": 124,
+    "accepted": 235,
+    "finished": 177,
+    "tokens_charged": 75624,
+    "largest_request_tokens": 547
+   }
+  },
+  "by_run": {
+   "agent-healthy-repeats": {
+    "arrivals": 33,
+    "originals": 18,
+    "repeats": 15,
+    "accepted": 17,
+    "finished": 15,
+    "tokens_charged": 10108,
+    "largest_request_tokens": 1011
+   },
+   "agent-healthy-varies": {
+    "arrivals": 38,
+    "originals": 19,
+    "repeats": 19,
+    "accepted": 19,
+    "finished": 12,
+    "tokens_charged": 7270,
+    "largest_request_tokens": 838
+   },
+   "agent-loop": {
+    "arrivals": 55,
+    "originals": 25,
+    "repeats": 30,
+    "accepted": 18,
+    "finished": 14,
+    "tokens_charged": 9100,
+    "largest_request_tokens": 934
+   },
+   "agent-over-budget": {
+    "arrivals": 125,
+    "originals": 74,
+    "repeats": 51,
+    "accepted": 73,
+    "finished": 60,
+    "tokens_charged": 21333,
+    "largest_request_tokens": 380
+   }
+  }
+ },
+ "all-seed2": {
+  "valid": true,
+  "problems": [],
+  "complete": true,
+  "seed": 2,
+  "started_ns": 737434298573900,
+  "now_ns": 737554339382700,
+  "in_progress": 0,
+  "most_in_progress": 43,
+  "safety_cap_hits": 0,
+  "unlabelled": 0,
+  "records_kept": 3192,
+  "records_dropped": 0,
+  "token_stock": 10000,
+  "token_stock_max": 10000,
+  "tokens_per_minute": 120000,
+  "tokens_at_start": 10000,
+  "tokens_refillable": 240081.6176,
+  "all": {
+   "arrivals": 3192,
+   "originals": 1266,
+   "repeats": 1926,
+   "accepted": 509,
+   "finished": 363,
+   "tokens_charged": 238623,
+   "largest_request_tokens": 1280
+  },
+  "by_outcome": {
+   "cancelled": 34,
+   "failed": 112,
+   "finished": 363,
+   "rate_limited": 2683
+  },
+  "by_kind": {
+   "agent-healthy-repeats": {
+    "arrivals": 36,
+    "originals": 18,
+    "repeats": 18,
+    "accepted": 16,
+    "finished": 14,
+    "tokens_charged": 9078,
+    "largest_request_tokens": 930
+   },
+   "agent-healthy-varies": {
+    "arrivals": 38,
+    "originals": 19,
+    "repeats": 19,
+    "accepted": 16,
+    "finished": 13,
+    "tokens_charged": 8155,
+    "largest_request_tokens": 931
+   },
+   "agent-loop": {
+    "arrivals": 55,
+    "originals": 26,
+    "repeats": 29,
+    "accepted": 18,
+    "finished": 15,
+    "tokens_charged": 10100,
+    "largest_request_tokens": 1004
+   },
+   "agent-over-budget": {
+    "arrivals": 87,
+    "originals": 64,
+    "repeats": 23,
+    "accepted": 60,
+    "finished": 60,
+    "tokens_charged": 21202,
+    "largest_request_tokens": 379
+   },
+   "batch": {
+    "arrivals": 2607,
+    "originals": 915,
+    "repeats": 1692,
+    "accepted": 161,
+    "finished": 79,
+    "tokens_charged": 113043,
+    "largest_request_tokens": 1280
+   },
+   "chat": {
+    "arrivals": 369,
+    "originals": 224,
+    "repeats": 145,
+    "accepted": 238,
+    "finished": 182,
+    "tokens_charged": 77045,
+    "largest_request_tokens": 532
+   }
+  },
+  "by_run": {
+   "agent-healthy-repeats": {
+    "arrivals": 36,
+    "originals": 18,
+    "repeats": 18,
+    "accepted": 16,
+    "finished": 14,
+    "tokens_charged": 9078,
+    "largest_request_tokens": 930
+   },
+   "agent-healthy-varies": {
+    "arrivals": 38,
+    "originals": 19,
+    "repeats": 19,
+    "accepted": 16,
+    "finished": 13,
+    "tokens_charged": 8155,
+    "largest_request_tokens": 931
+   },
+   "agent-loop": {
+    "arrivals": 55,
+    "originals": 26,
+    "repeats": 29,
+    "accepted": 18,
+    "finished": 15,
+    "tokens_charged": 10100,
+    "largest_request_tokens": 1004
+   },
+   "agent-over-budget": {
+    "arrivals": 87,
+    "originals": 64,
+    "repeats": 23,
+    "accepted": 60,
+    "finished": 60,
+    "tokens_charged": 21202,
+    "largest_request_tokens": 379
+   }
+  }
+ },
+ "all-seed3": {
+  "valid": true,
+  "problems": [],
+  "complete": true,
+  "seed": 3,
+  "started_ns": 737671438498200,
+  "now_ns": 737791513661000,
+  "in_progress": 0,
+  "most_in_progress": 46,
+  "safety_cap_hits": 0,
+  "unlabelled": 0,
+  "records_kept": 3057,
+  "records_dropped": 0,
+  "token_stock": 10000,
+  "token_stock_max": 10000,
+  "tokens_per_minute": 120000,
+  "tokens_at_start": 10000,
+  "tokens_refillable": 240150.3256,
+  "all": {
+   "arrivals": 3057,
+   "originals": 1228,
+   "repeats": 1829,
+   "accepted": 521,
+   "finished": 356,
+   "tokens_charged": 233585,
+   "largest_request_tokens": 1279
+  },
+  "by_outcome": {
+   "cancelled": 37,
+   "failed": 128,
+   "finished": 356,
+   "rate_limited": 2536
+  },
+  "by_kind": {
+   "agent-healthy-repeats": {
+    "arrivals": 40,
+    "originals": 19,
+    "repeats": 21,
+    "accepted": 17,
+    "finished": 11,
+    "tokens_charged": 6391,
+    "largest_request_tokens": 808
+   },
+   "agent-healthy-varies": {
+    "arrivals": 41,
+    "originals": 20,
+    "repeats": 21,
+    "accepted": 14,
+    "finished": 12,
+    "tokens_charged": 7281,
+    "largest_request_tokens": 857
+   },
+   "agent-loop": {
+    "arrivals": 51,
+    "originals": 25,
+    "repeats": 26,
+    "accepted": 17,
+    "finished": 16,
+    "tokens_charged": 11252,
+    "largest_request_tokens": 1060
+   },
+   "agent-over-budget": {
+    "arrivals": 86,
+    "originals": 62,
+    "repeats": 24,
+    "accepted": 60,
+    "finished": 60,
+    "tokens_charged": 21290,
+    "largest_request_tokens": 380
+   },
+   "batch": {
+    "arrivals": 2469,
+    "originals": 865,
+    "repeats": 1604,
+    "accepted": 178,
+    "finished": 78,
+    "tokens_charged": 108390,
+    "largest_request_tokens": 1279
+   },
+   "chat": {
+    "arrivals": 370,
+    "originals": 237,
+    "repeats": 133,
+    "accepted": 235,
+    "finished": 179,
+    "tokens_charged": 78981,
+    "largest_request_tokens": 534
+   }
+  },
+  "by_run": {
+   "agent-healthy-repeats": {
+    "arrivals": 40,
+    "originals": 19,
+    "repeats": 21,
+    "accepted": 17,
+    "finished": 11,
+    "tokens_charged": 6391,
+    "largest_request_tokens": 808
+   },
+   "agent-healthy-varies": {
+    "arrivals": 41,
+    "originals": 20,
+    "repeats": 21,
+    "accepted": 14,
+    "finished": 12,
+    "tokens_charged": 7281,
+    "largest_request_tokens": 857
+   },
+   "agent-loop": {
+    "arrivals": 51,
+    "originals": 25,
+    "repeats": 26,
+    "accepted": 17,
+    "finished": 16,
+    "tokens_charged": 11252,
+    "largest_request_tokens": 1060
+   },
+   "agent-over-budget": {
+    "arrivals": 86,
+    "originals": 62,
+    "repeats": 24,
+    "accepted": 60,
+    "finished": 60,
+    "tokens_charged": 21290,
+    "largest_request_tokens": 380
+   }
+  }
+ }
+}
