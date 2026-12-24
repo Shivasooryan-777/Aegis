@@ -65,6 +65,13 @@ func (d Deadlines) For(p Priority) time.Duration {
 	}
 }
 
+// QueueLengths says how many requests of each priority may wait for a turn.
+type QueueLengths struct {
+	Interactive int `json:"interactive"`
+	Agent       int `json:"agent"`
+	Batch       int `json:"batch"`
+}
+
 // Config is every setting. The names in quotes are the names in the file.
 type Config struct {
 	Port                   int               `json:"port"`
@@ -73,6 +80,8 @@ type Config struct {
 	CancelWhenClientLeaves bool              `json:"cancel_when_client_leaves"`
 	MaxBodyBytes           int64             `json:"max_body_bytes"`
 	MaxAnswerBytes         int64             `json:"max_answer_bytes"`
+	MaxCallsAtOnce         int               `json:"max_calls_at_once"` // provider calls
+	QueueLengths           QueueLengths      `json:"queue_lengths"`
 	MaxRequestsAtOnce      int               `json:"max_requests_at_once"` // laptop safety stop
 	MaxIdleConnections     int               `json:"max_idle_connections"`
 	IdleConnectionTimeout  Duration          `json:"idle_connection_timeout"`
@@ -90,7 +99,9 @@ func Default() Config {
 		CancelWhenClientLeaves: true,
 		MaxBodyBytes:           1 << 20,
 		MaxAnswerBytes:         2 << 20,
-		MaxRequestsAtOnce:      100,
+		MaxCallsAtOnce:         7,
+		QueueLengths:           QueueLengths{Interactive: 50, Agent: 50, Batch: 100},
+		MaxRequestsAtOnce:      260,
 		MaxIdleConnections:     50,
 		IdleConnectionTimeout:  Duration(30 * time.Second),
 		DefaultPriority:        Interactive,
@@ -106,7 +117,7 @@ func Default() Config {
 func Load(path string) (Config, error) {
 	c := Default()
 	if path == "" {
-		return c, c.Validate()
+		return c, errors.Join(c.Validate(), c.checkRoom())
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -115,7 +126,7 @@ func Load(path string) (Config, error) {
 	if err := parse(data, &c); err != nil {
 		return Config{}, fmt.Errorf("settings file %s: %w", path, err)
 	}
-	if err := c.Validate(); err != nil {
+	if err := errors.Join(c.Validate(), c.checkRoom()); err != nil {
 		return Config{}, fmt.Errorf("settings file %s: %w", path, err)
 	}
 	return c, nil
@@ -135,6 +146,19 @@ func parse(data []byte, c *Config) error {
 	return nil
 }
 
+// roomOutsideQueue is kept for requests that are being read or answered.
+const roomOutsideQueue = 50
+
+// checkRoom makes sure that a full line is reported as a full line. If the
+// safety stop were lower than all the lines together, it would answer instead.
+func (c Config) checkRoom() error {
+	needed := c.QueueLengths.Interactive + c.QueueLengths.Agent + c.QueueLengths.Batch + c.MaxCallsAtOnce + roomOutsideQueue
+	if c.MaxRequestsAtOnce < needed {
+		return fmt.Errorf("max_requests_at_once must be at least %d: all queue_lengths, max_calls_at_once and %d more", needed, roomOutsideQueue)
+	}
+	return nil
+}
+
 // Validate reports every problem at once.
 func (c Config) Validate() error {
 	var problems []error
@@ -150,6 +174,10 @@ func (c Config) Validate() error {
 	check(c.ProviderTimeout > 0, "provider_timeout must be above 0")
 	check(c.MaxBodyBytes > 0 && c.MaxBodyBytes <= 64<<20, "max_body_bytes must be from 1 to 67108864")
 	check(c.MaxAnswerBytes > 0 && c.MaxAnswerBytes <= 64<<20, "max_answer_bytes must be from 1 to 67108864")
+	check(c.MaxCallsAtOnce > 0 && c.MaxCallsAtOnce <= 100, "max_calls_at_once must be from 1 to 100")
+	for _, length := range []int{c.QueueLengths.Interactive, c.QueueLengths.Agent, c.QueueLengths.Batch} {
+		check(length > 0 && length <= 1000, "every length in queue_lengths must be from 1 to 1000")
+	}
 	check(c.MaxRequestsAtOnce > 0 && c.MaxRequestsAtOnce <= 1000, "max_requests_at_once must be from 1 to 1000")
 	check(c.MaxIdleConnections > 0 && c.MaxIdleConnections <= 1000, "max_idle_connections must be from 1 to 1000")
 	check(c.IdleConnectionTimeout > 0, "idle_connection_timeout must be above 0")

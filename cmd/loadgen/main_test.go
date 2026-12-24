@@ -178,7 +178,7 @@ func TestWholeProgram(t *testing.T) {
 			folder := t.TempDir()
 			var out bytes.Buffer
 			err := start(context.Background(), []string{"-scenario", shortFile(t), "-seed", "7", "-provider", srv.URL,
-				"-purpose", "tuning", "-laptop", "test", "-out", folder}, &out)
+				"-purpose", "tuning", "-laptop", "test", "-out", folder}, &out, always("yes"))
 			files, _ := filepath.Glob(filepath.Join(folder, "*.json"))
 			if tt.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tt.wantErr) || len(files) != 0 {
@@ -249,7 +249,7 @@ func TestOnlyTheFrozenScenarioIsMeasured(t *testing.T) {
 			}))
 			defer srv.Close()
 			err := start(t.Context(), []string{"-scenario", shortFile(t), "-provider", srv.URL, "-purpose", tt.purpose,
-				"-laptop", "test", "-out", t.TempDir()}, io.Discard)
+				"-laptop", "test", "-out", t.TempDir()}, io.Discard, always("yes"))
 			if err == nil || strings.Contains(err.Error(), "frozen") != tt.refused || (asked.Load() == 0) != tt.refused {
 				t.Errorf("error %v after %d requests", err, asked.Load())
 			}

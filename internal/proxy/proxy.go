@@ -1,6 +1,7 @@
 // Package proxy receives requests from apps and passes them to the provider.
 //
-// It has no controls yet: no queue, budgets, run guard, retries or breaker.
+// Requests wait in a bounded queue for their turn. There are no budgets, run
+// guard, retries or breaker yet.
 package proxy
 
 import (
@@ -14,9 +15,13 @@ import (
 	"time"
 
 	"github.com/Shivasooryan-777/Aegis/internal/config"
+	"github.com/Shivasooryan-777/Aegis/internal/scheduler"
 )
 
-const bodyTimeout = 30 * time.Second // for reading a request from the app
+const (
+	bodyTimeout  = 30 * time.Second // for reading a request from the app
+	replyTimeout = 10 * time.Second // for writing a reply to the app
+)
 
 // Server handles the app's requests.
 type Server struct {
@@ -24,6 +29,9 @@ type Server struct {
 	log       *slog.Logger
 	target    *url.URL
 	transport *http.Transport
+	sender    http.RoundTripper // the transport, unless a test replaces it
+	queue     *scheduler.Scheduler
+	replyTime time.Duration
 	calls     context.Context // cancelled when AEGIS stops
 	atOnce    atomic.Int64
 }
@@ -34,8 +42,21 @@ func New(calls context.Context, cfg config.Config, log *slog.Logger) (*Server, e
 	if err != nil {
 		return nil, err
 	}
-	return &Server{cfg: cfg, log: log, target: target, transport: newTransport(cfg), calls: calls}, nil
+	queue, err := scheduler.New(scheduler.Settings{
+		Places: cfg.MaxCallsAtOnce,
+		Lines:  [3]int{cfg.QueueLengths.Interactive, cfg.QueueLengths.Agent, cfg.QueueLengths.Batch},
+	}, time.Now)
+	if err != nil {
+		return nil, err
+	}
+	transport := newTransport(cfg)
+	return &Server{cfg: cfg, log: log, target: target, transport: transport, sender: transport,
+		queue: queue, replyTime: replyTimeout, calls: calls}, nil
 }
+
+// StopQueue answers every waiting request and starts no new calls. Calls that
+// are already running go on.
+func (s *Server) StopQueue() { s.queue.Stop() }
 
 // Close closes the unused connections to the provider.
 func (s *Server) Close() { s.transport.CloseIdleConnections() }
@@ -44,18 +65,41 @@ func (s *Server) Close() { s.transport.CloseIdleConnections() }
 type result struct {
 	request        Request
 	reason         string
-	status         int    // sent to the app; 0 if it left
-	providerStatus int    // 0 if there was no answer
-	call           string // what happened to the provider call
+	status         int           // sent to the app; 0 if it left
+	providerStatus int           // 0 if there was no answer
+	call           string        // what happened to the provider call
+	waited         time.Duration // in the queue
+	cutOff         bool          // the reply could not be written completely
+	crashedAt      string        // function and line, if AEGIS crashed
 }
 
 // ServeHTTP handles one request. Go runs it in a new goroutine each time.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
-	res := s.handle(w, r)
+	reply := &trackedWriter{ResponseWriter: w}
+	res := result{call: "not_sent"}
+	// This runs when handle ends, and also when it crashes. recover stops the
+	// crash here, so Go's own server never prints its text, which could hold a
+	// key or part of a prompt.
+	defer func() {
+		crash := recover()
+		tooLate := reply.started // before afterCrash writes its own reply
+		if crash != nil {
+			s.afterCrash(reply, &res, crashSite())
+		}
+		s.logResult(&res, start)
+		if crash != nil && tooLate {
+			// An error reply is no longer possible. This value tells Go's server to
+			// close the connection without printing anything.
+			panic(http.ErrAbortHandler)
+		}
+	}()
+	s.handle(reply, r, &res)
+}
 
+func (s *Server) logResult(res *result, start time.Time) {
 	level := slog.LevelInfo
-	if res.reason == reasonSafety {
+	if res.reason == reasonSafety || res.crashedAt != "" {
 		level = slog.LevelError
 	}
 	// Requests refused before their labels were read are not "unlabelled".
@@ -66,6 +110,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		slog.String("reason", res.reason),
 		slog.Int("status", res.status),
 		slog.Int64("time_ms", time.Since(start).Milliseconds()),
+		slog.Int64("wait_ms", res.waited.Milliseconds()),
 		slog.String("tenant", res.request.Tenant),
 		slog.String("priority", string(res.request.Priority)),
 		slog.Bool("no_priority_label", labelsRead && !res.request.Labelled),
@@ -73,70 +118,122 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		slog.Int64("deadline_ms", res.request.Deadline.Milliseconds()),
 		slog.String("provider_call", res.call),
 		slog.Int("provider_status", res.providerStatus),
+		slog.Bool("reply_cut_off", res.cutOff),
+		slog.String("crashed_at", res.crashedAt),
 	)
 }
 
-func (s *Server) handle(w http.ResponseWriter, r *http.Request) result {
-	res := result{call: "not_sent"}
-	refuse := func(no refusal) result {
-		no.write(w)
+// handle answers one request and fills in res as it goes, so that a crash
+// still leaves something to log.
+func (s *Server) handle(w *trackedWriter, r *http.Request, res *result) {
+	refuse := func(no refusal) {
 		res.reason, res.status = no.reason, no.status
-		return res
+		s.limitReply(w)
+		res.cutOff = no.write(w) != nil
 	}
 
 	pathTenant, ok := route(r.URL.Path)
 	if !ok || r.Method != http.MethodPost {
-		return refuse(refusal{status: http.StatusNotFound, reason: reasonPath, message: "AEGIS supports POST /v1/chat/completions"})
+		refuse(refusal{status: http.StatusNotFound, reason: reasonPath, message: "AEGIS supports POST /v1/chat/completions"})
+		return
 	}
 
 	// The safety stop. It counts until this function returns, which includes
-	// calls that are still running after their client left.
+	// waiting, and calls that are still running after their client left.
 	defer s.atOnce.Add(-1)
 	if s.atOnce.Add(1) > int64(s.cfg.MaxRequestsAtOnce) {
-		return refuse(refusal{status: http.StatusServiceUnavailable, reason: reasonSafety,
+		refuse(refusal{status: http.StatusServiceUnavailable, reason: reasonSafety,
 			message: "AEGIS is handling as many requests as its safety limit allows", retry: true})
+		return
 	}
 
 	labels, err := readLabels(r.Header, pathTenant, s.cfg)
 	if err != nil {
-		return refuse(refusal{status: http.StatusBadRequest, reason: reasonBadRequest, message: err.Error()})
+		refuse(refusal{status: http.StatusBadRequest, reason: reasonBadRequest, message: err.Error()})
+		return
 	}
 	res.request = labels
 
 	body, no := s.readBody(w, r)
 	if r.Context().Err() != nil {
 		res.reason = reasonClientLeft
-		return res
+		return
 	}
 	if no != nil {
-		return refuse(*no)
+		refuse(*no)
+		return
 	}
 
-	got, no, call := s.call(r, body)
-	res.call = call
+	got, no := s.waitAndCall(r, body, res)
 	if got != nil {
 		res.providerStatus = got.status
 	}
 	switch {
 	case no != nil && no.reason == reasonStopping:
-		return refuse(*no)
+		refuse(*no)
 	case r.Context().Err() != nil:
 		res.reason = reasonClientLeft
-		return res
 	case no != nil:
-		return refuse(*no)
+		refuse(*no)
+	default:
+		res.reason, res.status = reasonForwarded, got.status
+		s.limitReply(w)
+		res.cutOff = got.write(w) != nil
 	}
-	got.write(w)
-	res.reason, res.status = reasonForwarded, got.status
-	return res
 }
 
-func (s *Server) readBody(w http.ResponseWriter, r *http.Request) ([]byte, *refusal) {
+// limitReply starts the time limit for writing one reply. Without it, an app
+// that never reads its answer would keep it in memory for good. Go clears the
+// limit again before the next request on the same connection.
+func (s *Server) limitReply(w http.ResponseWriter) {
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(s.replyTime))
+}
+
+var classes = map[config.Priority]scheduler.Class{
+	config.Interactive: scheduler.Interactive,
+	config.Agent:       scheduler.Agent,
+	config.Batch:       scheduler.Batch,
+}
+
+// waitAndCall waits for a turn and makes the call. The place is given back
+// when this function ends, however it ends, and before the app gets its reply.
+func (s *Server) waitAndCall(r *http.Request, body []byte, res *result) (*answer, *refusal) {
+	// Waiting always follows the client's own signal, even when the setting
+	// for cancelling calls is off.
+	ticket, waited, err := s.queue.Enter(r.Context(), classes[res.request.Priority])
+	res.waited = waited
+	switch {
+	case errors.Is(err, scheduler.ErrFull):
+		return nil, &refusal{status: http.StatusServiceUnavailable, reason: reasonQueueFull,
+			message: "too many requests of this priority are waiting", retry: true, after: s.queue.RetryAfter()}
+	case errors.Is(err, scheduler.ErrStopped):
+		return nil, stopping()
+	case err != nil:
+		return nil, clientLeft()
+	}
+	defer ticket.Release()
+	res.call = "crashed" // replaced below, unless the call crashes
+	got, no, call := s.call(r, body)
+	res.call = call
+	return got, no
+}
+
+func stopping() *refusal {
+	return &refusal{status: http.StatusServiceUnavailable, reason: reasonStopping, message: "AEGIS is stopping", retry: true}
+}
+
+func clientLeft() *refusal {
+	return &refusal{status: http.StatusBadGateway, reason: reasonClientLeft, message: "the client left"}
+}
+
+func (s *Server) readBody(w *trackedWriter, r *http.Request) ([]byte, *refusal) {
 	// The time limit covers reading the request and no more. If it stayed on,
 	// Go would treat it running out as the client leaving.
 	rc := http.NewResponseController(w)
 	_ = rc.SetReadDeadline(time.Now().Add(bodyTimeout))
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, s.cfg.MaxBodyBytes))
+	// It needs Go's own writer, to close the connection of a body too large.
+	limited := http.MaxBytesReader(w.ResponseWriter, r.Body, s.cfg.MaxBodyBytes)
+	body, err := readAll(limited, r.ContentLength, s.cfg.MaxBodyBytes)
 	_ = rc.SetReadDeadline(time.Time{})
 
 	var tooLarge *http.MaxBytesError
@@ -154,6 +251,21 @@ func (s *Server) readBody(w http.ResponseWriter, r *http.Request) ([]byte, *refu
 		return nil, &refusal{status: http.StatusBadRequest, reason: reason, message: err.Error()}
 	}
 	return body, nil
+}
+
+// readAll reads the whole body. When the app says how long it is, that much
+// memory is taken once. Growing step by step would need more on the way.
+func readAll(from io.Reader, length, limit int64) ([]byte, error) {
+	switch {
+	case length > limit:
+		_, err := io.Copy(io.Discard, from) // ends with the "too large" error
+		return nil, err
+	case length < 0: // the app did not say
+		return io.ReadAll(from)
+	}
+	body := make([]byte, length)
+	_, err := io.ReadFull(from, body)
+	return body, err
 }
 
 // call sends the request and returns the answer, or a refusal if there is none.
@@ -174,13 +286,13 @@ func (s *Server) call(r *http.Request, body []byte) (*answer, *refusal, string) 
 	case err == nil:
 		return got, nil, "finished"
 	case s.calls.Err() != nil:
-		return nil, &refusal{status: http.StatusServiceUnavailable, reason: reasonStopping, message: "AEGIS is stopping", retry: true}, "cancelled"
+		return nil, stopping(), "cancelled"
 	case errors.Is(err, errAnswerTooLarge):
 		return nil, &refusal{status: http.StatusBadGateway, reason: reasonAnswerTooBig, message: "the provider's answer is larger than the limit"}, "answer_too_large"
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
 		return nil, &refusal{status: http.StatusGatewayTimeout, reason: reasonTimeout, message: "the provider did not answer within the time limit"}, "timed_out"
 	case ctx.Err() != nil:
-		return nil, &refusal{status: http.StatusBadGateway, reason: reasonClientLeft, message: "the client left"}, "cancelled"
+		return nil, clientLeft(), "cancelled"
 	default:
 		return nil, &refusal{status: http.StatusBadGateway, reason: reasonUnreachable, message: "the provider could not be reached, or dropped the connection", retry: true}, "failed"
 	}

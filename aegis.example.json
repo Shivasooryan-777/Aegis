@@ -5,7 +5,13 @@
   "cancel_when_client_leaves": true,
   "max_body_bytes": 1048576,
   "max_answer_bytes": 2097152,
-  "max_requests_at_once": 100,
+  "max_calls_at_once": 7,
+  "queue_lengths": {
+    "interactive": 50,
+    "agent": 50,
+    "batch": 100
+  },
+  "max_requests_at_once": 260,
   "max_idle_connections": 50,
   "idle_connection_timeout": "30s",
   "default_priority": "interactive",

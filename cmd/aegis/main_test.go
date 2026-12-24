@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"runtime/debug"
 	"strings"
 	"testing"
 	"time"
@@ -87,5 +88,68 @@ func TestPortInUse(t *testing.T) {
 	cfg.Port = busy.Addr().(*net.TCPAddr).Port
 	if err := run(t.Context(), cfg, quiet(), time.Second, func(string) {}); err == nil {
 		t.Error("started on a port that is in use")
+	}
+}
+
+// Ctrl+C answers the waiting requests at once, while the running call goes on.
+func TestStoppingAnswersWaitingRequests(t *testing.T) {
+	arrived, answer := make(chan struct{}, 2), make(chan struct{})
+	p := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		arrived <- struct{}{}
+		<-answer
+	}))
+	defer p.Close()
+	cfg := config.Default()
+	cfg.Port, cfg.ProviderURL, cfg.MaxCallsAtOnce = 0, p.URL+"/v1", 1
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	address, ended := make(chan string, 1), make(chan error, 1)
+	go func() { ended <- run(ctx, cfg, quiet(), 5*time.Second, func(a string) { address <- a }) }()
+	at := <-address
+	ask := func() chan string {
+		got := make(chan string, 1)
+		go func() {
+			res, err := http.Post("http://"+at+"/v1/chat/completions", "application/json", strings.NewReader(`{"messages":["hi"]}`))
+			if err != nil {
+				got <- err.Error()
+				return
+			}
+			defer res.Body.Close()
+			body, _ := io.ReadAll(res.Body)
+			got <- res.Status + " " + string(body)
+		}()
+		return got
+	}
+	running := ask()
+	<-arrived
+	waiting := ask()
+	time.Sleep(50 * time.Millisecond) // time to get in line
+	stop()
+	if got := <-waiting; !strings.Contains(got, "503") || !strings.Contains(got, `"stopping"`) {
+		t.Errorf("the waiting request got %s", got)
+	}
+	close(answer)
+	if got := <-running; !strings.HasPrefix(got, "200") {
+		t.Errorf("the running request got %s", got)
+	}
+	if err := <-ended; err != nil || len(arrived) != 0 {
+		t.Errorf("ended with %v, %d more calls", err, len(arrived))
+	}
+}
+
+func TestMemoryLimit(t *testing.T) {
+	before := debug.SetMemoryLimit(-1) // -1 only asks
+	defer debug.SetMemoryLimit(before)
+	debug.SetMemoryLimit(1 << 30) // stands for the value Go took from GOMEMLIMIT
+	t.Setenv("GOMEMLIMIT", "1GiB")
+	limitMemory()
+	if got := debug.SetMemoryLimit(-1); got != 1<<30 {
+		t.Errorf("GOMEMLIMIT was replaced by %d", got)
+	}
+	t.Setenv("GOMEMLIMIT", "")
+	limitMemory()
+	if got := debug.SetMemoryLimit(-1); got != memoryLimit {
+		t.Errorf("the limit is %d", got)
 	}
 }

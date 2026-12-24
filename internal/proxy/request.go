@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -91,18 +92,29 @@ func notPlain(r rune) bool { return r <= ' ' || r > '~' }
 
 var errStreaming = errors.New("streaming is not supported yet; send the request without \"stream\": true")
 
+// messageList is true for a JSON list with at least one item. It only looks:
+// building the list could take many times the memory of the body itself.
+type messageList bool
+
+// UnmarshalJSON is called by the JSON package with this part of the body, once
+// it knows that the whole body is valid JSON.
+func (m *messageList) UnmarshalJSON(part []byte) error {
+	inside, isList := bytes.CutPrefix(bytes.TrimSpace(part), []byte("["))
+	*m = messageList(isList && !bytes.HasPrefix(bytes.TrimSpace(inside), []byte("]")))
+	return nil
+}
+
 // checkBody looks at the parts of the body AEGIS needs. The provider checks
 // the rest. Errors never quote the body.
 func checkBody(body []byte) error {
 	var in struct {
-		Messages json.RawMessage `json:"messages"`
-		Stream   bool            `json:"stream"`
+		Messages messageList `json:"messages"`
+		Stream   bool        `json:"stream"`
 	}
 	if json.Unmarshal(body, &in) != nil {
 		return errors.New("the body is not a valid chat request in JSON")
 	}
-	var messages []json.RawMessage
-	if json.Unmarshal(in.Messages, &messages) != nil || len(messages) == 0 {
+	if !in.Messages {
 		return errors.New("messages must be a list with at least one message")
 	}
 	if in.Stream {

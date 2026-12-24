@@ -5,14 +5,16 @@ import (
 	"unsafe"
 )
 
-// pluggedIn asks Windows whether the laptop runs on mains power.
+var getSystemPowerStatus = syscall.NewLazyDLL("kernel32.dll").NewProc("GetSystemPowerStatus")
+
+// pluggedIn asks Windows directly whether the laptop runs on mains power. It
+// starts no other program, so asking every second does not disturb a run.
 func pluggedIn() string {
 	var status struct {
 		ACLine, Battery, Percent, Saver byte
 		Life, FullLife                  uint32
 	}
-	call := syscall.NewLazyDLL("kernel32.dll").NewProc("GetSystemPowerStatus")
-	if ok, _, _ := call.Call(uintptr(unsafe.Pointer(&status))); ok == 0 {
+	if ok, _, _ := getSystemPowerStatus.Call(uintptr(unsafe.Pointer(&status))); ok == 0 {
 		return "unknown"
 	}
 	switch status.ACLine {

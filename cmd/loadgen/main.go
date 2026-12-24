@@ -52,6 +52,7 @@ type Result struct {
 	System          string                    `json:"system"`
 	Laptop          string                    `json:"laptop"`
 	PluggedIn       string                    `json:"plugged_in"`
+	PowerDuring     string                    `json:"plugged_in_during_run"`
 	Attempts        int                       `json:"attempts"`
 	AttemptsSent    int                       `json:"attempts_sent"`
 	AttemptsCounted int                       `json:"attempts_counted_by_provider"`
@@ -74,13 +75,15 @@ func main() {
 	// Ctrl+C cancels this context, which stops every request.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	if err := start(ctx, os.Args[1:], os.Stdout); err != nil && !errors.Is(err, flag.ErrHelp) {
+	if err := start(ctx, os.Args[1:], os.Stdout, pluggedIn); err != nil && !errors.Is(err, flag.ErrHelp) {
 		fmt.Fprintln(os.Stderr, "loadgen:", err)
 		os.Exit(1)
 	}
 }
 
-func start(ctx context.Context, args []string, out io.Writer) error {
+// start does one run. power tells whether the laptop is plugged in: "yes", "no"
+// or "unknown".
+func start(ctx context.Context, args []string, out io.Writer, power func() string) error {
 	var o options
 	f := flag.NewFlagSet("loadgen", flag.ContinueOnError)
 	f.StringVar(&o.scenario, "scenario", "scenarios/main.json", "scenario file")
@@ -109,10 +112,13 @@ func start(ctx context.Context, args []string, out io.Writer) error {
 	if err := checkFrozen(o.purpose, hash); err != nil {
 		return err
 	}
+	if err := checkPower(o.purpose, power(), out); err != nil {
+		return err
+	}
 	if o.purpose == "trial" {
 		s = s.shorten(10)
 	}
-	r, err := measureRun(ctx, o, s, hash)
+	r, err := measureRun(ctx, o, s, hash, power)
 	if err != nil {
 		return err
 	}
@@ -159,7 +165,7 @@ func (s Scenario) shorten(length float64) Scenario {
 	return s
 }
 
-func measureRun(ctx context.Context, o options, s Scenario, hash string) (*Result, error) {
+func measureRun(ctx context.Context, o options, s Scenario, hash string, power func() string) (*Result, error) {
 	p := provider{address: o.provider, client: &http.Client{Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true}, Timeout: 10 * time.Second}}
 	settings, err := p.checkSettings(ctx, s.Provider)
 	if err != nil {
@@ -168,7 +174,7 @@ func measureRun(ctx context.Context, o options, s Scenario, hash string) (*Resul
 	delete(settings, "port")
 	res := &Result{Purpose: o.purpose, Traffic: o.traffic, Through: "nothing (sent straight to the provider)", Note: o.note, Seed: o.seed,
 		Problems: []string{}, ScenarioHash: hash, Scenario: s, ProviderSetting: settings,
-		Go: runtime.Version(), System: runtime.GOOS + "/" + runtime.GOARCH, Laptop: o.laptop, PluggedIn: pluggedIn()}
+		Go: runtime.Version(), System: runtime.GOOS + "/" + runtime.GOARCH, Laptop: o.laptop, PluggedIn: power()}
 	if o.target != o.provider {
 		res.Through = "AEGIS"
 	}
@@ -181,9 +187,12 @@ func measureRun(ctx context.Context, o options, s Scenario, hash string) (*Resul
 	if err := p.ask(ctx, http.MethodPost, fmt.Sprintf("/mock/reset?seed=%d", o.seed), &begun); err != nil {
 		return nil, err
 	}
+	stopWatching := watchPower(time.Second, power)
+	defer stopWatching()
 	// The run starts when the provider says it did. Both read the same clock.
 	run := newRunner(s, o.seed, httpSender(transport, o.target), hiresclock.Now, begun.StartedNanos)
 	stopped := run.run(ctx, o.traffic == "chat")
+	res.PowerDuring = stopWatching()
 
 	// Ctrl+C has stopped the traffic. The questions below must still work.
 	after, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
@@ -228,6 +237,8 @@ func (r *Result) judge(stopped error, totals Totals, seed uint64, started int64)
 		fmt.Sprintf("%d attempts were sent but the provider counted %d", r.AttemptsSent, totals.All.Arrivals))
 	add(totals.InProgress > 0, "the provider was still working 5 s after the run")
 	add(totals.Seed != seed || totals.StartedNanos != started, "the provider was restarted or reset during the run")
+	add(needsPower(r.Purpose) && r.PowerDuring != "yes",
+		fmt.Sprintf("the laptop was not known to be plugged in for the whole run (seen: %s)", r.PowerDuring))
 	add(r.Reasons["safety_limit"] > 0, "AEGIS reached its safety limit")
 	add(float64(r.LatestStart) > 0.1, "this program started a chat request more than 0.1 s late")
 	r.Problems = append(r.Problems, totals.Problems...)
@@ -255,7 +266,7 @@ func save(folder string, r *Result) (string, error) {
 func (r *Result) print(w io.Writer) {
 	m := r.Measures
 	fmt.Fprintf(w, "%s, %s traffic, seed %d, through %s\n", r.Purpose, r.Traffic, r.Seed, r.Through)
-	fmt.Fprintf(w, "valid: %v %q, plugged in: %s, scenario %.12s\n", r.Valid, r.Problems, r.PluggedIn, r.ScenarioHash)
+	fmt.Fprintf(w, "valid: %v %q, plugged in: %s, during the run: %s, scenario %.12s\n", r.Valid, r.Problems, r.PluggedIn, r.PowerDuring, r.ScenarioHash)
 	fmt.Fprintf(w, "attempts: %d started, %d sent, %d counted by the provider %v\n", r.Attempts, r.AttemptsSent, r.AttemptsCounted, r.ProviderOutcome)
 	fmt.Fprintf(w, "most at once: %d connections open, %d attempts, %d in progress at the provider; safety cap hits %d, records dropped %d\n", r.MostConnections, r.MostAtOnce, r.MostAtProvider, r.SafetyCapHits, r.RecordsDropped)
 	fmt.Fprintf(w, "this program: peak memory %.1f MB, CPU time %.2f s, latest chat start %.3f s\n", r.PeakMemoryMB, r.CPUSeconds, float64(r.LatestStart))

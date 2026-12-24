@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"strconv"
+	"time"
 )
 
 // Reasons, as listed in docs/DESIGN.md section 4.
@@ -19,7 +20,9 @@ const (
 	reasonAnswerTooBig  = "provider_answer_too_large"
 	reasonTimeout       = "provider_timeout"
 	reasonStopping      = "stopping"
-	retryAfterSeconds   = 1
+	reasonQueueFull     = "queue_full"
+	reasonInternal      = "internal_error"
+	usualRetryAfter     = time.Second
 	refusalErrorType    = "aegis"
 	headerShouldRetry   = "X-Should-Retry"
 	contentTypeJSON     = "application/json"
@@ -32,10 +35,11 @@ type refusal struct {
 	status  int
 	reason  string
 	message string
-	retry   bool // whether trying again can help
+	retry   bool          // whether trying again can help
+	after   time.Duration // when to try again; 0 means the usual time
 }
 
-func (r *refusal) write(w http.ResponseWriter) {
+func (r *refusal) write(w http.ResponseWriter) error {
 	// These are plain strings, which JSON can always hold.
 	body, _ := json.Marshal(map[string]any{
 		"reason": r.reason,
@@ -44,10 +48,11 @@ func (r *refusal) write(w http.ResponseWriter) {
 	h := w.Header()
 	h.Set(headerContentType, contentTypeJSON)
 	if r.retry {
-		h.Set("Retry-After", strconv.Itoa(retryAfterSeconds))
+		h.Set("Retry-After", strconv.Itoa(int(max(r.after, usualRetryAfter).Seconds())))
 	} else {
 		h.Set(headerShouldRetry, "false")
 	}
 	w.WriteHeader(r.status)
-	_, _ = w.Write(body) // an error here means the client left
+	_, err := w.Write(body)
+	return err
 }

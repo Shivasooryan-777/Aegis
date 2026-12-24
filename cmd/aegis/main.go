@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"runtime/debug"
 	"strconv"
 	"time"
 
@@ -21,10 +22,15 @@ import (
 // How long requests may finish after Ctrl+C before they are cut off.
 const stopGrace = 5 * time.Second
 
+// Go's garbage collector works harder above this. It is a soft limit: AEGIS
+// can go over it and is not stopped.
+const memoryLimit = 512 << 20
+
 func main() {
 	path := flag.String("config", "", "settings file (see aegis.example.json); empty means the defaults")
 	flag.Parse()
 
+	limitMemory()
 	cfg, err := config.Load(*path)
 	if err == nil {
 		// Ctrl+C cancels this context instead of ending the program at once.
@@ -37,6 +43,12 @@ func main() {
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "aegis:", err)
 		os.Exit(1)
+	}
+}
+
+func limitMemory() {
+	if os.Getenv("GOMEMLIMIT") == "" { // otherwise Go has already used that value
+		debug.SetMemoryLimit(memoryLimit)
 	}
 }
 
@@ -63,7 +75,8 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, grace time.Du
 		MaxHeaderBytes:    64 << 10,
 		ErrorLog:          slog.NewLogLogger(log.Handler(), slog.LevelWarn),
 	}
-	log.Info("aegis started", "address", listener.Addr().String(), "cancel_when_client_leaves", cfg.CancelWhenClientLeaves)
+	log.Info("aegis started", "address", listener.Addr().String(), "cancel_when_client_leaves", cfg.CancelWhenClientLeaves,
+		"max_calls_at_once", cfg.MaxCallsAtOnce, "memory_limit_mib", debug.SetMemoryLimit(-1)>>20)
 
 	failed := make(chan error, 1)
 	go func() { failed <- srv.Serve(listener) }()
@@ -75,6 +88,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, grace time.Du
 	case <-ctx.Done():
 	}
 	log.Info("aegis stopping")
+	handler.StopQueue() // answers everything that waits
 	err = shutdown(srv, grace)
 	if errors.Is(err, context.DeadlineExceeded) {
 		log.Warn("some requests did not finish in time and are being cut off")

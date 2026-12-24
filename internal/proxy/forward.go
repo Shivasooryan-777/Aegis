@@ -61,7 +61,7 @@ func (s *Server) send(ctx context.Context, r *http.Request, body []byte) (*answe
 		out.GetBody = nil
 	}
 
-	res, err := s.transport.RoundTrip(out)
+	res, err := s.sender.RoundTrip(out)
 	if err != nil {
 		return nil, err
 	}
@@ -77,7 +77,7 @@ func (s *Server) send(ctx context.Context, r *http.Request, body []byte) (*answe
 	return &answer{status: res.StatusCode, header: res.Header, body: data}, nil
 }
 
-func (a *answer) write(w http.ResponseWriter) {
+func (a *answer) write(w http.ResponseWriter) error {
 	h := w.Header()
 	copyHeaders(h, a.header)
 	if _, ok := h[headerContentType]; !ok {
@@ -87,7 +87,8 @@ func (a *answer) write(w http.ResponseWriter) {
 		h.Set(headerContentLength, strconv.Itoa(len(a.body)))
 	}
 	w.WriteHeader(a.status)
-	_, _ = w.Write(a.body) // an error here means the client left
+	_, err := w.Write(a.body)
+	return err
 }
 
 func forwardedHeaders(in http.Header) http.Header {

@@ -22,7 +22,7 @@ Numbers marked *(start)* are starting values for settings. They get tuned later,
   |             refuse: 503 circuit_open, 503 retry_limit
   v
  4. QUEUE     Wait for a turn. Chat goes ahead of agents and batch.
-  |             refuse: 503 queue_full, 504 deadline
+  |             refuse: 503 queue_full, 504 deadline, 503 stopping
   |             client leaves: removed, never sent
   v
  5. START     One decision: a free place AND enough tokens AND a request to spare.
@@ -75,14 +75,34 @@ AEGIS holds no provider key. It passes on the `Authorization` header it receives
 
 - Each priority has its own waiting line with a fixed length *(start: interactive 50, agent 50, batch 100)*.
 - A full line refuses at once with 503 `queue_full`.
-- A request body can be at most 1 MiB *(start)*, so all three lines together hold at most about 200 MiB.
-- **Safety stop, until the queue exists.** AEGIS holds whole requests and whole answers in memory, so it handles at most 100 requests at once *(start)* and refuses more with 503 `safety_limit`. A call whose client has left still counts while it is running. This is a laptop safety stop and not the queue. Phase 3, Session 1 must review or replace it, because 200 waiting requests would not fit under it.
+- A request arrives when its body has been read and checked. That is what decides the order.
+- **`Retry-After` for a full line** is the time a call has held its place lately, rounded up and kept between 1 and 60 s. About one full set of places comes free in that time, so the line should have moved. Before any call has ended it is 2 s.
+- **A place** is given back when the provider call has ended, before the answer is written to the app, so a slow app does not hold up others.
+- **Stopping AEGIS** answers every waiting request with 503 `stopping` and starts nothing new. A request that has its turn but has not been sent yet is not sent either. Running calls get 5 s to finish.
+- **Longest wait until deadlines exist (Phase 3, Session 3):** about 29 minutes. That is the last of 200 waiting requests, with 7 calls at once that all take the full 60 s. Nobody can overtake for now, so the wait always ends.
+- **Safety stop.** AEGIS handles at most 260 requests at once *(start)*, in any state, and refuses more with 503 `safety_limit`. A call whose client has left still counts while it is running. It must be at least all the lines, the cap and 50 more, or AEGIS refuses to start. So a full line is always reported as `queue_full`.
+- **Replies must be read within 10 s.** The time starts when AEGIS begins to write the reply, not when the request arrived. After that the connection is closed, so an app that never reads cannot keep its answer in memory.
 - Each request has a deadline that covers waiting and answering *(start: interactive 30 s, agent 120 s, batch 300 s)*. The app can set its own.
-- A request whose deadline passes, or whose client leaves, is taken out of the line and never sent.
+- A request whose deadline passes, or whose client leaves, is taken out of the line and never sent. This does not depend on the cancellation setting, which covers calls already sent.
 
 **Example.** 100 batch requests are waiting. Number 101 gets 503 `queue_full` with `Retry-After`. A chat request arriving at the same moment joins its own line, which is empty.
 
 > **Go in plain words: channel.** A channel is a pipe between goroutines. Each waiting request listens on its own channel, and the scheduler sends "your turn" down it. The request listens for "client left" and "deadline passed" at the same time and acts on whichever comes soonest.
+
+**Memory, with the largest requests allowed** (1 MiB in, 2 MiB out). Calculated in advance, then measured with 20 requests in each state:
+
+| State | Number | Calculated, each | Measured, each | Calculated in all | Measured, scaled up |
+|---|---|---|---|---|---|
+| Waiting | 200 | 1.25 MiB | 1.06 MiB | 250 MiB | 212 MiB |
+| Call, answer arriving | 7 | 5.75 MiB | 2.55 MiB | 40 MiB | 18 MiB |
+| Being read | up to 53 | 1.25 MiB | 1.06 MiB | - | - |
+| Being answered | up to 53 | 2.50 MiB | 2.00 MiB | 133 MiB | 106 MiB |
+| **All lines full** | 260 | | | **423 MiB** | **336 MiB** |
+
+- The measured figures are memory still in use after a clean-up. The calculated ones also allow for short-lived copies and more headers.
+- **The extreme case is about 670 MiB calculated, 524 MiB scaled up from the measurement:** 253 apps that all refuse to read a full-size answer within the same 10 s.
+- **AEGIS sets itself a memory limit of 512 MiB,** unless `GOMEMLIMIT` is set. It is a soft limit: above it Go cleans up more often and gets slower, but does not stop. The extreme case can go over it.
+- Not counted: open connections that are not sending a request, and requests with thousands of tiny headers.
 
 ### 3.2 Scheduling
 
@@ -104,6 +124,7 @@ Within one priority, tenants take turns, so a tenant with 40 waiting requests an
 
 - One setting caps the provider calls running at once *(start: 7)*. Another keeps some of those places for chat *(start: 4)*.
 - Chat can use every place. Agents and batch together can use the places not kept for chat. Overdue work may take any free place.
+- After a cancellation, AEGIS frees the place once it has closed the connection. The provider may notice a moment later, so it may briefly count 8 calls with a cap of 7.
 - The starting values were chosen knowing that the simulated provider slows down above 7 answers at once. Results must say so. With a real provider, the user has to find a good value.
 
 **Example.** 3 batch requests are running and the other 4 places are empty. A fourth batch request waits, even though there is room. A chat user arriving now starts at once.
@@ -279,6 +300,7 @@ Refusals are JSON with a machine-readable `reason`. Final refusals also carry `x
 | Body too large | 413 `too_large` | No | No |
 | Too many requests at once for the laptop's safety | 503 `safety_limit` | Yes | No |
 | AEGIS is stopping | 503 `stopping` | Yes | No |
+| AEGIS itself crashed on this request | 500 `internal_error`. If part of the reply was already written, the connection is closed instead | No | No |
 | Needs more tokens than could ever be free | 413 `exceeds_token_limit` | No | No |
 | Repeated tool calls | 429 `loop_detected` | No | No |
 | Run budget used up | 429 `run_budget` | No | No |
@@ -298,6 +320,8 @@ Refusals are JSON with a machine-readable `reason`. Final refusals also carry `x
 | Provider's answer larger than the limit | 502 `provider_answer_too_large` | No | No |
 
 A cancelled test request counts as neither success nor failure. Its place passes to the next one.
+
+**A crash is logged with its function and line number.** The crash text is never logged, because it could hold a key or part of a prompt.
 
 Cancellation is on by default. A setting turns it off, which target 3's comparison needs.
 
