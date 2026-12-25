@@ -87,7 +87,7 @@ AEGIS must never read `X-Mock-*` headers. The test tools use them, and AEGIS mus
 - **`Retry-After` for a full line** is the time a call has held its place lately, rounded up and kept between 1 and 60 s. About one full set of places comes free in that time, so the line should have moved. Before any call has ended it is 2 s.
 - **A place** is given back when the provider call has ended, before the answer is written to the app, so a slow app does not hold up others.
 - **Stopping AEGIS** answers every waiting request with 503 `stopping` and starts nothing new. A request that has its turn but has not been sent yet is not sent either. Running calls get 5 s to finish.
-- **Safety stop.** AEGIS handles at most 260 requests at once *(start)*, in any state, and refuses more with 503 `safety_limit`. A call whose client has left still counts while it is running. It must be at least all the lines, the cap and 50 more, or AEGIS refuses to start. So a full line is always reported as `queue_full`.
+- **Safety stop.** AEGIS handles at most 280 requests at once *(start)*, in any state, and refuses more with 503 `safety_limit`. A call whose client has left still counts while it is running. It must be at least all the lines, the cap, the 20 requests that may be between their two tries (section 3.7) and 50 more, or AEGIS refuses to start. So a full line is always reported as `queue_full`.
 - **Replies must be read within 10 s.** The time starts when AEGIS begins to write the reply, not when the request arrived. After that the connection is closed, so an app that never reads cannot keep its answer in memory.
 - **Deadline.** Each request has one *(start: interactive 30 s, agent 120 s, batch 300 s)*, and the app can set its own. This is also the longest that a request can wait.
   - The clock starts when AEGIS begins to handle the request, so reading a slow body counts. It ends when the provider's answer is complete.
@@ -104,14 +104,17 @@ AEGIS must never read `X-Mock-*` headers. The test tools use them, and AEGIS mus
 
 | State | Number | Calculated, each | Measured, each | Calculated in all | Measured, scaled up |
 |---|---|---|---|---|---|
-| Waiting | 200 | 1.25 MiB | 1.06 MiB | 250 MiB | 212 MiB |
+| Waiting | 180 | 1.25 MiB | 1.06 MiB | 225 MiB | 191 MiB |
+| Between two tries, or waiting again for the second | 20 | 3.75 MiB | 3.06 MiB | 75 MiB | 61 MiB |
 | Call, answer arriving | 7 | 5.75 MiB | 2.55 MiB | 40 MiB | 18 MiB |
-| Being read | up to 53 | 1.25 MiB | 1.06 MiB | - | - |
-| Being answered | up to 53 | 2.50 MiB | 2.00 MiB | 133 MiB | 106 MiB |
-| **All lines full** | 260 | | | **423 MiB** | **336 MiB** |
+| Being read | up to 73 | 1.25 MiB | 1.06 MiB | - | - |
+| Being answered | up to 73 | 2.50 MiB | 2.00 MiB | 183 MiB | 146 MiB |
+| **All lines full** | 280 | | | **523 MiB** | **416 MiB** |
 
 - The measured figures are memory still in use after a clean-up. The calculated ones also allow for short-lived copies and more headers.
-- **The extreme case is about 670 MiB calculated, 524 MiB scaled up from the measurement:** 253 apps that all refuse to read a full-size answer within the same 10 s.
+- **Between two tries** a request keeps its body and the provider's first answer, because the app gets that answer if there is no second try. AEGIS lets go of it when the second try has its turn. At most 20 requests are in this state.
+- **All lines full is now 523 MiB calculated, slightly above the soft limit of 512 MiB,** and 416 MiB scaled up from the measurement. Before Phase 4, Session 2 it was 423 and 336 MiB. It needs the largest bodies everywhere and failed answers of 2 MiB. Real error answers are small.
+- **The extreme case is about 748 MiB calculated, 585 MiB scaled up from the measurement** (before: 670 and 524): 253 apps that all refuse to read a full-size answer within the same 10 s, and 20 requests between their tries. Both figures are above 512 MiB.
 - **AEGIS sets itself a memory limit of 512 MiB,** unless `GOMEMLIMIT` is set. It is a soft limit: above it Go cleans up more often and gets slower, but does not stop. The extreme case can go over it.
 - Not counted: open connections that are not sending a request, and requests with thousands of tiny headers.
 
@@ -334,11 +337,29 @@ This works without a run ID. It does not catch an agent that alternates between 
 
 ### 3.7 Retries and circuit breaker
 
-**Which failures are tried again:** 429, 500, 502, 503, 504, and connections that fail before an answer arrives. AEGIS tries at most once more *(start)*.
+**Which failures are tried again:** 429, 500, 502, 503, 504, and connections that fail before the whole answer has arrived. AEGIS tries at most once more, and never if the app already marks the request as a retry.
 
-**How long it waits:** the provider's `Retry-After` if there is one. Otherwise a random time up to 0.5 s, so requests that failed together do not return together. If the wait would pass the deadline, it gives up at once. While waiting, a request gives back its place and tokens, then queues again.
+**How long it waits:** the provider's `Retry-After` if there is one. Otherwise a random time up to 0.5 s, so requests that failed together do not return together.
 
-**The allowance:** each original request sent to the provider adds 0.1, and each repeat costs 1. It starts at 0, so repeats that AEGIS can see stay at or below 10% of originals.
+**The journey of one failed call**
+
+1. The provider answers with an error. The place, the tokens and the run budget are settled at once, and the breaker is told.
+2. AEGIS takes 1 from the allowance and waits, outside the lines. The first answer is kept.
+3. It asks the run guard for one more call and joins the back of its line.
+4. When its turn comes, the first answer is dropped and the call is sent. The app gets the result of the second try.
+
+The deadline is the same for both tries.
+
+| What can stop the second try | The app gets |
+|---|---|
+| No allowance, the wait would pass the deadline, the breaker is open, the line is full, the run budget is used up, or 20 others are between their tries | The first answer, or 502 if there was none |
+| The deadline passes in the line | 504 `deadline` |
+| AEGIS is stopping | 503 `stopping` |
+| The client leaves | Nothing |
+
+In every case the allowance, the run guard's call and the tokens come back exactly once. The log gives the reason as `second_try`.
+
+**The allowance:** each original request sent to the provider adds 0.1, and each repeat costs 1, paid before it joins the line. It starts at 0 and holds at most 20 *(start)*. Agents and batch must leave 10 of them for chat *(start)*. So repeats that AEGIS can see stay at or below 10% of originals. It counts in whole hundredths, so no rounding can add up.
 
 **Retries sent by apps** count too. AEGIS recognises one by a single sign: the `x-stainless-retry-count` header, which the OpenAI SDK adds.
 
@@ -355,7 +376,7 @@ AEGIS does not guess that an unmarked request is a retry by comparing it with ot
 
 **Retries of requests that were never sent.** If AEGIS refused a request, or its client left the queue, the provider never saw it. Its retry is not a repeat, so it costs nothing and cannot get `retry_limit`. AEGIS recognises these with a small, short-lived memory:
 
-1. When a request ends without any try of it being sent, AEGIS makes a hash of the tenant and the body, and adds 1 to a count stored under that hash.
+1. When a valid request ends without any try of it being sent, AEGIS makes a hash of the tenant and the body, and adds 1 to a count stored under that hash. The body counts as the app sent it, without the `max_tokens` that AEGIS may have added.
 2. When a marked retry arrives, AEGIS looks up its hash. If the count is above 0, it takes 1 off and treats the retry as an original.
 3. If that retry is refused too, it is remembered again, so the next one is also free.
 4. A repeat of a request that *was* sent is never put in this memory, even when AEGIS refuses it. It stays a repeat.
@@ -366,7 +387,8 @@ AEGIS does not guess that an unmarked request is a retry by comparing it with ot
 |---|---|
 | Kept for | 2 minutes, the longest `Retry-After` the OpenAI SDK's code sets as its limit. AEGIS itself never asks for more than 60 s |
 | Entries | 10,000. The oldest is dropped when it is full |
-| Size | 32 bytes of hash, a count and a time per entry: about 1 to 2 MB in all (an estimate) |
+| Size | 32 bytes of hash, a count and a time per entry: 1.8 MiB in all when full (measured) |
+| Time for one hash | 1.2 to 1.3 ms for a body of 1 MiB (measured). Made for requests that were never sent, and for marked retries while the memory is not empty |
 
 The count matters when two users of one tenant send the same text. If one was sent and the other refused, one retry is free and one costs 1, whichever comes back sooner. The total is right.
 
@@ -380,11 +402,23 @@ A repeat that is allowed but then never sent, for example because the queue is f
 
 **The circuit breaker** has three states:
 
-- **Closed (normal).** It remembers the last 20 results. With at least 10 results and half or more failed, it opens.
-- **Open.** New requests get 503 `circuit_open` with `Retry-After`. Those already queued stay until their deadline. This lasts 3 s *(start)*.
-- **Testing.** One request at a time is let through, chat ahead of the rest. Two successes in a row close it and clear its memory. One failure opens it again.
+- **Closed (normal).** It remembers the last 20 results for 60 s. With at least 10 results and half or more failed, it opens.
+- **Open.** Lasts 3 s *(start)*. Nothing is sent. Requests already in line stay until their deadline.
+- **Testing.** One request at a time is sent: chat, then agents, then batch. Two successes in a row close it and clear its memory. One failure opens it again.
+
+**New requests while it is not closed** get 503 `circuit_open`, with one exception: a request may wait to be the next test if nobody of its own or a higher priority is waiting. Without this a batch request that is already in line would do the testing, and its answer takes much longer. `Retry-After` is the rest of the open time plus 3 s for the tests *(start)*, so 3 to 6 s.
+
+**Results from before do not count.** Every change of state begins a new period, and each call belongs to the period it started in. A late result gives back its place and tokens, and says nothing to the breaker.
+
+**A test that hangs** loses its role after 10 s *(start)* and the next request takes over. Its call goes on, and its result still counts.
+
+**When the breaker opens,** a held overdue turn and early turns are dropped, so that they cannot block the chat test. **When it closes,** the 5 s clocks of agents and batch start again. Otherwise both would be overdue and go ahead of chat.
+
+**A pause after a 429** works beside the breaker: both must allow a start. A 429 counts as neither success nor failure.
 
 With one provider there is nowhere else to go, so an open breaker always refuses. It is never bypassed.
+
+**Three switches** turn off the second try, the limit on repeats and the breaker. With all three off, 60 simulated runs gave exactly the results of the code before.
 
 **Example.** 200 originals have been sent, which earned 20 repeats, and 6 are used. The provider starts failing 80% of calls. After about 13 more results, half of the last 20 have failed and the breaker opens. New requests are refused for 3 s, then one chat request tests the provider. It fails, so the breaker opens for 3 s more. Once the provider recovers, two tests succeed and traffic returns.
 
@@ -422,7 +456,7 @@ Refusals are JSON with a machine-readable `reason`. Final refusals also carry `x
 | The whole call took longer than AEGIS's own time limit *(start: 60 s)* | 504 `provider_timeout` | No | **Yes** |
 | Provider's answer larger than the limit | 502 `provider_answer_too_large` | No | No |
 
-A cancelled test request counts as neither success nor failure. Its place passes to the next one.
+A test counts as neither success nor failure if it was cancelled, ran into the deadline of the app, got a 429 or an answer that is too large, or if AEGIS crashed. Its role passes to the next request.
 
 **A crash is logged with its function and line number.** The crash text is never logged, because it could hold a key or part of a prompt.
 
@@ -510,9 +544,24 @@ So 14.5 s is an estimate for the normal case, not a guarantee.
 
 **Is there room for chat?** Two requests a second at about 1.5 s each fill about 3 of the 7 places on average.
 
-**Does chat recover within 10 seconds after the bad period?** At most 3 s for the open breaker, plus two chat tests of about 2 s each, makes about 7 s.
+**Does chat recover within 10 seconds after the bad period?** At most 3 s for the open breaker, plus two chat tests of about 2 s each, makes about 7 s. In the simulation below the breaker closed 1.8 to 7.3 s after the bad period.
 
 These are estimates. The tests decide.
+
+**What the limit on repeats and the breaker cost and save.** Simulated in Phase 4, Session 2: the real AEGIS code and the frozen load, with a played provider and fake time, seeds 100 to 159. **These are not results of a real run.** For seed 101, "before" gives the 41 answered and 17 failed chat requests of the real trial. Each cell shows lowest / middle / highest, then seed 101.
+
+| | Before | Limit on repeats, no breaker | Both |
+|---|---|---|---|
+| Chat answered, 70 to 100 s | 23 / 38 / 55, 41 | 20 / 29.5 / 42, 32 | 20 / 29.5 / 57, 27 |
+| Chat recovery, answered on the app's first try | 0.03 / 0.44 / 2.19 s, 0.17 s | 0.03 / 0.44 / 2.19 s, 0.17 s | 0.06 / 3.99 / 7.55 s, 4.51 s |
+| Repeats divided by originals | 17.5 / 25.1 / 33.0%, 28.5% | 6.7 / 7.1 / 7.8%, 7.3% | 0.6 / 2.2 / 4.1%, 2.2% |
+| Calls to the provider while it was failing | 116 / 150.5 / 200, 163 | 104 / 125 / 160, 136 | 18 / 21 / 39, 19 |
+| Runs in which a healthy agent was told to stop | 0 of 60 | 60 of 60 | 2 of 60 |
+| Runs with chat p95 over 3.9 s, twice the unloaded value of seed 101 | 0 of 60 | 0 of 60 | 7 of 60 |
+| Runs with a chat refusal counted outside 70 to 100 s | 0 of 60 | 0 of 60 | 8 of 60 |
+
+- **The limit on repeats causes the loss of chat answers.** The breaker does not add to it. It saves most of the calls and slows down recovery.
+- A rough model written before the code gives nearly the same figures.
 
 ## 7. How each target is tested
 
@@ -548,6 +597,15 @@ Each decision package also has small tests with a hand-moved clock. The examples
 - One provider call may take 60 s in all, waiting and answer together. Slow models may need a higher value. It is a setting. A longer deadline, such as 300 s for batch, does not extend a single call.
 - AEGIS asks for answers that are not compressed, so they take more room on the way. If a provider compresses one anyway, the app gets it unchanged, the reservation is kept in full and a warning is logged.
 - Images inside a request count as text, so their estimate is far too high. Such a request can get 413 although the provider would accept it.
+- **The breaker needs traffic.** With fewer than 10 results in 60 s it never opens.
+- **If the provider hangs and every client leaves before a time limit, the breaker does not open,** because nothing counts as a failure.
+- **The breaker makes recovery slower in the simulation.** The simulated provider does not get worse from heavy retrying, so no test here can show the benefit of holding back.
+- **After the breaker closes, chat it had refused comes back almost together.** Agents and batch hold up to 4 of the 7 places by then. In 7 of 60 simulated runs chat waited so long after 100 s that its p95 in the counted part was over twice the unloaded value (target 1).
+- **Chat that is due just before the bad period can be refused.** In 8 of 60 simulated runs, requests due from 69.5 to 70 s ran into it. They count as outside the bad period (target 2).
+- **`retry_limit` is final, so it can end a healthy agent's run:** in 2 of 60 simulated runs, and in all 60 without the breaker.
+- **Where the values come from.** The maximum of 20 saved repeats, the 10 kept for chat, the longer `Retry-After` and the other new values were chosen with a rough model on seeds 100 to 159, before the trial. Seeds 1 to 3 were not used.
+- **An agent that begins a turn again under a new request ID counts as an original,** so it can hide repeats. The number is reported beside target 6.
+- A request refused with `safety_limit` is not remembered as unsent, because its body was never read. Its retry counts as a repeat.
 - **Target 4 for tokens is not fully met.** Two cases still go over the run budget by more than one request, both with 4 calls at once and input that is badly underestimated. The figures are from a test with an estimate of 1,000 tokens in and 100 out. They show the worst case found: tokens over the budget, and the same divided by the largest single request.
 
 | Real input, times the estimate | Estimate never raised | Raised, same kind of text throughout | Raised, the first 4 calls use up the whole budget | Raised, the text changes near the end |

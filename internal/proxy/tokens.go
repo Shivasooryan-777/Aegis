@@ -186,7 +186,7 @@ func retryAfter(h http.Header, now time.Time) time.Duration {
 func (s *Server) finish(ticket *scheduler.Ticket, got *answer, res *result, how scheduler.Ending) {
 	var used int
 	res.settled, used = settlement(got, res.sent)
-	r := scheduler.Result{Ending: how, NotSent: res.settled == settledNotSent}
+	r := scheduler.Result{Ending: how, NotSent: res.settled == settledNotSent, Health: health(got, res.call, res.sent)}
 	switch res.settled {
 	case settledUsed:
 		r.Settled, r.Used, res.used = true, used, used

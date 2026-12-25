@@ -58,6 +58,7 @@ type Result struct {
 	AttemptsCounted int                       `json:"attempts_counted_by_provider"`
 	ProviderOutcome map[string]int            `json:"provider_outcomes"`
 	Reasons         map[string]int            `json:"refusal_reasons"`
+	ReasonsByKind   map[string]map[string]int `json:"refusal_reasons_by_kind"`
 	Ends            map[string]map[string]int `json:"request_ends"`
 	MostConnections int64                     `json:"most_connections_open"`
 	MostAtOnce      int                       `json:"most_attempts_at_once"`
@@ -218,7 +219,7 @@ func measureRun(ctx context.Context, o options, s Scenario, hash string, power f
 
 func (r *Result) fill(run *runner, totals Totals) {
 	r.Attempts, r.AttemptsSent, r.AttemptsCounted = run.attempts, run.sent, totals.All.Arrivals
-	r.ProviderOutcome, r.Reasons = totals.ByOutcome, run.reasons
+	r.ProviderOutcome, r.Reasons, r.ReasonsByKind = totals.ByOutcome, run.reasons, run.byKind
 	r.Ends, r.MostAtOnce, r.MostAtProvider = run.ends, run.mostBusy, totals.MostAtOnce
 	r.SafetyCapHits, r.RecordsDropped = totals.SafetyHits, totals.Dropped
 	r.LatestStart, r.ChatRequests = Seconds(run.lag), run.chat
@@ -282,6 +283,13 @@ func (r *Result) print(w io.Writer) {
 	line("chat, 70 to 100 s", m.ChatBad)
 	line("chat, late", m.ChatLate)
 	fmt.Fprintf(w, "repeats: %.1f%% (%d of %d), from 70 to 100 s %.1f%%; agent turns begun again under a new ID: %d; chat recovery %v\n", m.Repeats.Percent, m.Repeats.Repeats, m.Repeats.Originals, m.RepeatsB.Percent, m.RepeatedTurns, m.Recovery)
+	fmt.Fprintf(w, "of those repeats, AEGIS made %d, and %d from 70 to 100 s; chat answered on the app's first try again after %v (%d of those 5 had a second try by AEGIS)\n",
+		m.Repeats.ByAegis, m.RepeatsB.ByAegis, m.RecoveryFirst, m.RecoveryAgain)
+	for _, kind := range slices.Sorted(maps.Keys(r.ReasonsByKind)) {
+		fmt.Fprintf(w, "refused, %-20s %v\n", kind, r.ReasonsByKind[kind])
+	}
+	fmt.Fprintf(w, "chat refused at least once from 70 to 100 s: circuit_open %d, retry_limit %d; outside: %d and %d\n",
+		m.Refusals.CircuitOpen, m.Refusals.RetryLimit, m.Refusals.CircuitOpenOutside, m.Refusals.RetryLimitOutside)
 	if r.Traffic == "chat" {
 		return
 	}

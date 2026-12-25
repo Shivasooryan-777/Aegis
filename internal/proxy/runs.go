@@ -30,6 +30,12 @@ func (s *Server) guardRun(body []byte, res *result) *refusal {
 	if res.request.RunID == "" {
 		return nil
 	}
+	return s.reserveRun(res)
+}
+
+// reserveRun asks the run guard for one more call. A second try by AEGIS needs
+// this too, because the provider sees it as another call.
+func (s *Server) reserveRun(res *result) *refusal {
 	var err error
 	res.run, res.runState, err = s.runs.Reserve(res.request.Tenant, res.request.RunID, res.need)
 	switch {
@@ -67,23 +73,38 @@ func (s *Server) settleRun(got *answer, res *result) {
 // addLimit gives a request in a run an answer limit if it has none. Without
 // one, its reservation would not be a real ceiling.
 func (s *Server) addLimit(w http.ResponseWriter, body []byte, res *result) []byte {
-	changed, added, err := withLimit(body, s.cfg.AddedLimitField, s.cfg.DefaultAnswerTokens)
+	change, added, err := limitEdit(body, s.cfg.AddedLimitField, s.cfg.DefaultAnswerTokens)
 	res.unread = err != nil
 	if added {
+		res.edit = change
 		res.addedLimit = s.cfg.DefaultAnswerTokens
 		w.Header().Set(headerAddedLimit, strconv.Itoa(res.addedLimit))
 	}
-	return changed
+	return change.apply(body)
+}
+
+// apply makes the change. Without one the body stays the same piece of memory.
+func (e edit) apply(body []byte) []byte {
+	if e.text == "" {
+		return body
+	}
+	return slices.Concat(body[:e.at], []byte(e.text), body[e.at+len(e.cut):])
 }
 
 // withLimit adds field to a request that sets no answer limit. Every other byte
 // stays as the app sent it. A limit of null means none, and is filled in, so
 // that no field is there twice.
 func withLimit(body []byte, field string, limit int) (changed []byte, added bool, err error) {
+	change, added, err := limitEdit(body, field, limit)
+	return change.apply(body), added, err
+}
+
+// limitEdit works out the change that withLimit makes.
+func limitEdit(body []byte, field string, limit int) (change edit, added bool, err error) {
 	null := map[string]int{} // where the null of a field begins
 	w := jsonwalk.New(body)
 	if !w.Enter('{') {
-		return body, false, errors.New("the body is not an object")
+		return edit{}, false, errors.New("the body is not an object")
 	}
 	inside := bytes.IndexByte(body, '{') + 1
 	set := map[string]bool{}
@@ -101,18 +122,18 @@ func withLimit(body []byte, field string, limit int) (changed []byte, added bool
 		}
 	}
 	if w.Err() != nil {
-		return body, false, errors.New("the body could not be read")
+		return edit{}, false, errors.New("the body could not be read")
 	}
 	if set[config.FieldMaxTokens] || set[config.FieldMaxCompletion] {
-		return body, false, nil
+		return edit{}, false, nil
 	}
 	number := strconv.Itoa(limit)
 	for _, f := range append([]string{field}, limitFields...) { // the chosen field first
 		if at, ok := null[f]; ok {
-			return slices.Concat(body[:at], []byte(number), body[at+len("null"):]), true, nil
+			return edit{at, "null", number}, true, nil
 		}
 	}
-	return slices.Concat(body[:inside], []byte(`"`+field+`":`+number+`,`), body[inside:]), true, nil
+	return edit{inside, "", `"` + field + `":` + number + `,`}, true, nil
 }
 
 var limitFields = []string{config.FieldMaxTokens, config.FieldMaxCompletion}

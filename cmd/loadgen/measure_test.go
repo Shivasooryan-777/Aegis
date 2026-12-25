@@ -103,3 +103,51 @@ func TestRecovery(t *testing.T) {
 		t.Errorf("got %v, want no answer", got)
 	}
 }
+
+func TestRecoveryOnTheFirstTry(t *testing.T) {
+	list := []ChatResult{
+		{ID: "early", Scheduled: 89, End: endAnswered, Attempts: 1},
+		{ID: "a", Scheduled: 91, End: endAnswered, Attempts: 1},
+		{ID: "retried by the app", Scheduled: 92, End: endAnswered, Attempts: 2},
+	}
+	for i := range 5 {
+		list = append(list, ChatResult{ID: string(rune('b' + i)), Scheduled: 93 + float64(i), End: endAnswered, Attempts: 1},
+			ChatResult{ID: "left", Scheduled: 93.5 + float64(i), End: endLeft})
+	}
+	again := map[string]bool{"a": true, "c": true, "f": true, "left": true}
+	if at, n := recoveryFirstTry(list, 90, again); at != 3 || n != 2 {
+		t.Errorf("got %v with %d second tries, want 3 s with 2", at, n)
+	}
+	if got := recovery(list, 90); got != 1 {
+		t.Errorf("the old figure is %v, want 1 s", got)
+	}
+}
+
+func TestWhoRepeated(t *testing.T) {
+	records := []Record{ // not in order, as the provider lists them by their end
+		{RequestID: "a", Sender: "1", Start: 30}, {RequestID: "a", Sender: "1", Start: 10}, {RequestID: "a", Sender: "2", Start: 50},
+		{RequestID: "b", Sender: "1", Start: 11}, {RequestID: "b", Sender: "2", Start: 20}, {RequestID: "c", Start: 1}, {RequestID: "c", Start: 2},
+	}
+	if got := repeatsByAegis(records); len(got) != 1 || got[0].RequestID != "a" || got[0].Start != 30 {
+		t.Errorf("got %+v, want the second first attempt of a", got)
+	}
+}
+
+func TestChatRefusals(t *testing.T) {
+	list := []ChatResult{
+		{Scheduled: 69.9, Reasons: []string{"circuit_open"}}, {Scheduled: 70, Reasons: []string{"circuit_open", "circuit_open"}},
+		{Scheduled: 99.9, Reasons: []string{"circuit_open", "retry_limit"}}, {Scheduled: 100, Reasons: []string{"retry_limit"}}, {Scheduled: 80},
+	}
+	if got := seeRefusals(mainScenario(t), list); got != (ChatRefusals{2, 1, 1, 1}) {
+		t.Errorf("got %+v", got)
+	}
+}
+
+// A line as cmd/mockprovider writes it. Its number for the attempt is a text.
+func TestReadsTheProvidersRecords(t *testing.T) {
+	line := `{"request_id":"chat-0001","sender_attempt":"2","attempt":3,"accepted":3,"start_ns":5,"stop_ns":9,"outcome":"failed","status":500,"tokens_charged":0}`
+	var r Record
+	if err := json.Unmarshal([]byte(line), &r); err != nil || r.Sender != "2" || r.Attempt != 3 {
+		t.Errorf("%+v, %v", r, err)
+	}
+}

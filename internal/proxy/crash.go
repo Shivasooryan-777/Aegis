@@ -33,6 +33,7 @@ func (t *trackedWriter) Unwrap() http.ResponseWriter { return t.ResponseWriter }
 // afterCrash notes where AEGIS crashed and, if it still can, says so to the app.
 func (s *Server) afterCrash(w *trackedWriter, res *result, site string) {
 	res.reason, res.crashedAt = reasonInternal, site
+	s.remember(res)
 	if w.started {
 		res.cutOff = true
 		return

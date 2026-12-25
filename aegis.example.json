@@ -32,12 +32,35 @@
   "identical_tool_calls": 5,
   "user_message_resets_loop": true,
   "added_limit_field": "max_tokens",
+  "second_try": {
+    "on": true,
+    "longest_wait": "500ms"
+  },
+  "repeat_limit": {
+    "on": true,
+    "percent": 10,
+    "most_saved": 20,
+    "kept_for_chat": 10,
+    "unsent_kept_for": "2m",
+    "most_unsent": 10000
+  },
+  "breaker": {
+    "on": true,
+    "results": 20,
+    "min_results": 10,
+    "failure_percent": 50,
+    "results_expire": "60s",
+    "open_for": "3s",
+    "tests_to_close": 2,
+    "test_hand_over": "10s",
+    "time_for_tests": "3s"
+  },
   "queue_lengths": {
     "interactive": 50,
     "agent": 50,
     "batch": 100
   },
-  "max_requests_at_once": 260,
+  "max_requests_at_once": 280,
   "max_idle_connections": 50,
   "idle_connection_timeout": "30s",
   "default_priority": "interactive",

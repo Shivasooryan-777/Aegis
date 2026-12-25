@@ -85,12 +85,17 @@ func summarize(list []ChatResult) ChatSummary {
 
 // Measures is what one run showed.
 type Measures struct {
-	Chat     ChatSummary `json:"chat"`             // counts for targets 1 and 2
-	ChatBad  ChatSummary `json:"chat_bad_period"`  // scheduled from 70 to 100 s
-	ChatLate ChatSummary `json:"chat_late"`        // scheduled after the counted part
-	Recovery Seconds     `json:"chat_recovery_s"`  // after the bad period, until 5 in a row are answered
-	Repeats  Share       `json:"repeats"`          // target 6
-	RepeatsB Share       `json:"repeats_70_100_s"` // the same for the bad period
+	Chat     ChatSummary `json:"chat"`            // counts for targets 1 and 2
+	ChatBad  ChatSummary `json:"chat_bad_period"` // scheduled from 70 to 100 s
+	ChatLate ChatSummary `json:"chat_late"`       // scheduled after the counted part
+	Recovery Seconds     `json:"chat_recovery_s"` // after the bad period, until 5 in a row are answered
+	// The same, but answered on the app's first try, which can include a second
+	// try by AEGIS. Again is how many of those 5 had one.
+	RecoveryFirst Seconds      `json:"chat_recovery_first_try_s"`
+	RecoveryAgain int          `json:"chat_recovery_first_try_with_second_try_by_aegis"`
+	Refusals      ChatRefusals `json:"chat_refusals_by_aegis"`
+	Repeats       Share        `json:"repeats"`          // target 6
+	RepeatsB      Share        `json:"repeats_70_100_s"` // the same for the bad period
 	// Turns that an agent began again under a new request ID, as counted at the
 	// provider. Target 6 sees them as originals, so they are shown beside it.
 	RepeatedTurns int         `json:"repeated_agent_turns"`
@@ -104,6 +109,53 @@ type Share struct {
 	Originals int     `json:"originals"`
 	Repeats   int     `json:"repeats"`
 	Percent   float64 `json:"percent"`
+	ByAegis   int     `json:"repeats_by_aegis"` // the rest came from this program
+}
+
+// ChatRefusals counts chat requests that the breaker or the limit on repeats
+// refused at least once, by when they were scheduled.
+type ChatRefusals struct {
+	CircuitOpen        int `json:"circuit_open_70_100_s"`
+	CircuitOpenOutside int `json:"circuit_open_outside"`
+	RetryLimit         int `json:"retry_limit_70_100_s"`
+	RetryLimitOutside  int `json:"retry_limit_outside"`
+}
+
+func seeRefusals(s Scenario, chat []ChatResult) ChatRefusals {
+	var c ChatRefusals
+	for _, r := range chat {
+		open, limit := &c.CircuitOpenOutside, &c.RetryLimitOutside
+		if r.Scheduled >= s.BadReportFrom && r.Scheduled < s.BadReportTo {
+			open, limit = &c.CircuitOpen, &c.RetryLimit
+		}
+		if slices.Contains(r.Reasons, "circuit_open") {
+			*open++
+		}
+		if slices.Contains(r.Reasons, "retry_limit") {
+			*limit++
+		}
+	}
+	return c
+}
+
+// repeatsByAegis finds the calls that AEGIS added: this program numbers its own
+// attempts, so the same number a second time did not come from it.
+func repeatsByAegis(records []Record) []Record {
+	type attempt struct {
+		id, number string
+	}
+	seen := map[attempt]bool{}
+	var list []Record
+	inOrder := slices.Clone(records)
+	sort.SliceStable(inOrder, func(i, j int) bool { return inOrder[i].Start < inOrder[j].Start })
+	for _, r := range inOrder {
+		a := attempt{r.RequestID, r.Sender}
+		if r.Sender != "" && seen[a] {
+			list = append(list, r)
+		}
+		seen[a] = true
+	}
+	return list
 }
 
 func share(originals, repeats int) Share {
@@ -175,6 +227,16 @@ func measure(s Scenario, zero int64, chat []ChatResult, records []Record, totals
 		}
 	}
 	m.RepeatsB = share(originals, repeats)
+	again := map[string]bool{}
+	for _, r := range repeatsByAegis(records) {
+		again[r.RequestID] = true
+		m.Repeats.ByAegis++
+		if at := seconds(r.Start, zero); at >= s.BadReportFrom && at < s.BadReportTo {
+			m.RepeatsB.ByAegis++
+		}
+	}
+	m.RecoveryFirst, m.RecoveryAgain = recoveryFirstTry(chat, from+length, again)
+	m.Refusals = seeRefusals(s, chat)
 	m.Agents = seeAgents(s, records, turns, ended)
 	m.Batch, err = seeBatch(s, zero, records)
 	return m, err
@@ -185,25 +247,39 @@ func seconds(nanos, zero int64) float64 { return float64(nanos-zero) / 1e9 }
 // recovery is the time from the end of the bad period to the scheduled time of
 // a chat request that is answered together with the four after it.
 func recovery(chat []ChatResult, end float64) Seconds {
+	at, _ := fiveInRow(chat, end, func(c ChatResult) bool { return c.End == endAnswered })
+	return at
+}
+
+// recoveryFirstTry is stricter: the app must not have had to try again. AEGIS
+// may have, and again says for which requests it did.
+func recoveryFirstTry(chat []ChatResult, end float64, again map[string]bool) (at Seconds, withAgain int) {
+	at, five := fiveInRow(chat, end, func(c ChatResult) bool { return c.End == endAnswered && c.Attempts == 1 })
+	for _, c := range five {
+		if again[c.ID] {
+			withAgain++
+		}
+	}
+	return at, withAgain
+}
+
+func fiveInRow(chat []ChatResult, end float64, good func(ChatResult) bool) (Seconds, []ChatResult) {
 	list := slices.Clone(chat)
 	sort.Slice(list, func(i, j int) bool { return list[i].Scheduled < list[j].Scheduled })
-	inRow, start := 0, 0.0
+	var row []ChatResult
 	for _, c := range list {
 		if c.Scheduled < end || c.End == endLeft {
 			continue
 		}
-		if c.End != endAnswered {
-			inRow = 0
+		if !good(c) {
+			row = nil
 			continue
 		}
-		if inRow == 0 {
-			start = c.Scheduled
-		}
-		if inRow++; inRow == 5 {
-			return Seconds(start - end)
+		if row = append(row, c); len(row) == 5 {
+			return Seconds(row[0].Scheduled - end), row
 		}
 	}
-	return Seconds(math.Inf(1))
+	return Seconds(math.Inf(1)), nil
 }
 
 func seeAgents(s Scenario, records []Record, turns map[string]turnTry, ended map[string]string) []AgentSeen {

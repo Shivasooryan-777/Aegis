@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/Shivasooryan-777/Aegis/internal/budget"
+	"github.com/Shivasooryan-777/Aegis/internal/retry"
 	"github.com/Shivasooryan-777/Aegis/internal/runguard"
 )
 
@@ -91,6 +92,35 @@ type RunRule struct {
 	RunBudget
 }
 
+// SecondTry is about the one retry that AEGIS makes by itself.
+type SecondTry struct {
+	On          bool     `json:"on"`
+	LongestWait Duration `json:"longest_wait"` // if the provider does not say how long
+}
+
+// RepeatLimit is about all repeats, by AEGIS and by apps.
+type RepeatLimit struct {
+	On            bool     `json:"on"`
+	Percent       int      `json:"percent"`       // of the originals
+	MostSaved     int      `json:"most_saved"`    // also the most requests between their two tries
+	KeptForChat   int      `json:"kept_for_chat"` // of the saved ones
+	UnsentKeptFor Duration `json:"unsent_kept_for"`
+	MostUnsent    int      `json:"most_unsent"`
+}
+
+// Breaker is about a provider that is failing.
+type Breaker struct {
+	On             bool     `json:"on"`
+	Results        int      `json:"results"`
+	MinResults     int      `json:"min_results"`
+	FailurePercent int      `json:"failure_percent"`
+	ResultsExpire  Duration `json:"results_expire"`
+	OpenFor        Duration `json:"open_for"`
+	TestsToClose   int      `json:"tests_to_close"`
+	TestHandOver   Duration `json:"test_hand_over"`
+	TimeForTests   Duration `json:"time_for_tests"` // added to Retry-After
+}
+
 // The answer limits that AEGIS can add to a request.
 const (
 	FieldMaxTokens     = "max_tokens"
@@ -128,6 +158,9 @@ type Config struct {
 	IdenticalToolCalls     int               `json:"identical_tool_calls"` // in a row, then refuse; 0 switches the check off
 	UserMessageResetsLoop  bool              `json:"user_message_resets_loop"`
 	AddedLimitField        string            `json:"added_limit_field"` // for requests in a run without a limit
+	SecondTry              SecondTry         `json:"second_try"`
+	RepeatLimit            RepeatLimit       `json:"repeat_limit"`
+	Breaker                Breaker           `json:"breaker"`
 	QueueLengths           QueueLengths      `json:"queue_lengths"`
 	MaxRequestsAtOnce      int               `json:"max_requests_at_once"` // laptop safety stop
 	MaxIdleConnections     int               `json:"max_idle_connections"`
@@ -169,11 +202,16 @@ func Default() Config {
 		IdenticalToolCalls:     5,
 		UserMessageResetsLoop:  true,
 		AddedLimitField:        FieldMaxTokens,
-		QueueLengths:           QueueLengths{Interactive: 50, Agent: 50, Batch: 100},
-		MaxRequestsAtOnce:      260,
-		MaxIdleConnections:     50,
-		IdleConnectionTimeout:  Duration(30 * time.Second),
-		DefaultPriority:        Interactive,
+		SecondTry:              SecondTry{On: true, LongestWait: Duration(500 * time.Millisecond)},
+		RepeatLimit: RepeatLimit{On: true, Percent: 10, MostSaved: 20, KeptForChat: 10,
+			UnsentKeptFor: Duration(2 * time.Minute), MostUnsent: 10_000},
+		Breaker: Breaker{On: true, Results: 20, MinResults: 10, FailurePercent: 50, ResultsExpire: Duration(time.Minute),
+			OpenFor: Duration(3 * time.Second), TestsToClose: 2, TestHandOver: Duration(10 * time.Second), TimeForTests: Duration(3 * time.Second)},
+		QueueLengths:          QueueLengths{Interactive: 50, Agent: 50, Batch: 100},
+		MaxRequestsAtOnce:     280,
+		MaxIdleConnections:    50,
+		IdleConnectionTimeout: Duration(30 * time.Second),
+		DefaultPriority:       Interactive,
 		Deadlines: Deadlines{
 			Interactive: Duration(30 * time.Second),
 			Agent:       Duration(2 * time.Minute),
@@ -221,9 +259,9 @@ const roomOutsideQueue = 50
 // checkRoom makes sure that a full line is reported as a full line. If the
 // safety stop were lower than all the lines together, it would answer instead.
 func (c Config) checkRoom() error {
-	needed := c.QueueLengths.Interactive + c.QueueLengths.Agent + c.QueueLengths.Batch + c.MaxCallsAtOnce + roomOutsideQueue
+	needed := c.QueueLengths.Interactive + c.QueueLengths.Agent + c.QueueLengths.Batch + c.MaxCallsAtOnce + c.RepeatLimit.MostSaved + roomOutsideQueue
 	if c.MaxRequestsAtOnce < needed {
-		return fmt.Errorf("max_requests_at_once must be at least %d: all queue_lengths, max_calls_at_once and %d more", needed, roomOutsideQueue)
+		return fmt.Errorf("max_requests_at_once must be at least %d: all queue_lengths, max_calls_at_once, most_saved of repeat_limit and %d more", needed, roomOutsideQueue)
 	}
 	return nil
 }
@@ -252,6 +290,7 @@ func (c Config) Validate() error {
 	check(c.TokensKeptForChat >= 0, "tokens_kept_for_chat must be 0 or more")
 	c.checkLimits(check)
 	c.checkRuns(check)
+	c.checkRetries(check)
 	for _, length := range []int{c.QueueLengths.Interactive, c.QueueLengths.Agent, c.QueueLengths.Batch} {
 		check(length > 0 && length <= 1000, "every length in queue_lengths must be from 1 to 1000")
 	}
@@ -317,6 +356,40 @@ func (c Config) checkRuns(check func(ok bool, format string, args ...any)) {
 	check(c.MaxRuns > 0 && c.MaxRuns <= 100_000, "max_runs must be from 1 to 100000")
 	check(c.IdenticalToolCalls == 0 || (c.IdenticalToolCalls >= 2 && c.IdenticalToolCalls <= 100), "identical_tool_calls must be from 2 to 100, or 0 for no check")
 	check(c.AddedLimitField == FieldMaxTokens || c.AddedLimitField == FieldMaxCompletion, "added_limit_field must be %s or %s", FieldMaxTokens, FieldMaxCompletion)
+}
+
+// checkRetries checks the second try, the limit on repeats and the breaker.
+func (c Config) checkRetries(check func(ok bool, format string, args ...any)) {
+	hour := Duration(time.Hour)
+	check(c.SecondTry.LongestWait > 0 && c.SecondTry.LongestWait <= hour, "second_try: longest_wait must be above 0 and at most 1h")
+	r := c.RepeatLimit
+	check(r.Percent >= 1 && r.Percent <= 100, "repeat_limit: percent must be from 1 to 100")
+	check(r.MostSaved >= 1 && r.MostSaved <= 500, "repeat_limit: most_saved must be from 1 to 500")
+	check(r.KeptForChat >= 0 && r.KeptForChat < max(r.MostSaved, 1), "repeat_limit: kept_for_chat must be 0 or more and lower than most_saved")
+	check(r.UnsentKeptFor > 0 && r.UnsentKeptFor <= hour, "repeat_limit: unsent_kept_for must be above 0 and at most 1h")
+	check(r.MostUnsent >= 1 && r.MostUnsent <= 100_000, "repeat_limit: most_unsent must be from 1 to 100000")
+	b := c.Breaker
+	check(b.Results >= 1 && b.Results <= 1000, "breaker: results must be from 1 to 1000")
+	check(b.MinResults >= 1 && b.MinResults <= max(b.Results, 1), "breaker: min_results must be from 1 to results")
+	check(b.FailurePercent >= 1 && b.FailurePercent <= 100, "breaker: failure_percent must be from 1 to 100")
+	check(b.ResultsExpire > 0 && b.ResultsExpire <= hour, "breaker: results_expire must be above 0 and at most 1h")
+	check(b.OpenFor > 0 && b.OpenFor <= Duration(time.Minute), "breaker: open_for must be above 0 and at most 1m")
+	check(b.TestsToClose >= 1 && b.TestsToClose <= 100, "breaker: tests_to_close must be from 1 to 100")
+	check(b.TestHandOver > 0 && b.TestHandOver <= hour, "breaker: test_hand_over must be above 0 and at most 1h")
+	check(b.TimeForTests >= 0 && b.TimeForTests <= Duration(time.Minute), "breaker: time_for_tests must be from 0s to 1m")
+}
+
+// Allowance are the settings of the limit on repeats.
+func (c Config) Allowance() retry.AllowanceSettings {
+	r := c.RepeatLimit
+	return retry.AllowanceSettings{On: r.On, Percent: r.Percent, Max: r.MostSaved, KeptForChat: r.KeptForChat}
+}
+
+// BreakerRules are the settings of the circuit breaker.
+func (c Config) BreakerRules() retry.BreakerSettings {
+	b := c.Breaker
+	return retry.BreakerSettings{Results: b.Results, MinResults: b.MinResults, Percent: b.FailurePercent, Expire: time.Duration(b.ResultsExpire),
+		OpenFor: time.Duration(b.OpenFor), Successes: b.TestsToClose, HandOver: time.Duration(b.TestHandOver), TestTime: time.Duration(b.TimeForTests)}
 }
 
 // Limits are the settings of the token and request budget.

@@ -2,7 +2,8 @@
 //
 // Requests wait in a bounded queue for their turn, by priority and tenant, and
 // for enough tokens. Agent runs have a budget, and agents that repeat themselves
-// are stopped. There are no retries or breaker yet.
+// are stopped. A failed call can be tried once more, repeats are limited, and a
+// circuit breaker holds calls back while the provider is failing.
 package proxy
 
 import (
@@ -11,14 +12,17 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math/rand/v2"
 	"net/http"
 	"net/url"
 	"os"
+	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/Shivasooryan-777/Aegis/internal/budget"
 	"github.com/Shivasooryan-777/Aegis/internal/config"
+	"github.com/Shivasooryan-777/Aegis/internal/retry"
 	"github.com/Shivasooryan-777/Aegis/internal/runguard"
 	"github.com/Shivasooryan-777/Aegis/internal/scheduler"
 )
@@ -38,6 +42,13 @@ type Server struct {
 	queue     *scheduler.Scheduler
 	budget    *budget.Budget // the queue uses it, under the queue's lock
 	runs      *runguard.Guard
+	repeats   *retry.Allowance
+	unsent    *retry.Unsent
+	prints    *fingerprinter
+	random    func() float64 // from 0 up to 1, for the wait before a second try
+	between   atomic.Int64   // requests between their two tries
+	stopping  chan struct{}  // closed when waiting has to end
+	stopOnce  sync.Once
 	replyTime time.Duration
 	calls     context.Context // cancelled when AEGIS stops
 	atOnce    atomic.Int64
@@ -57,6 +68,20 @@ func New(calls context.Context, cfg config.Config, log *slog.Logger) (*Server, e
 	if err != nil {
 		return nil, err
 	}
+	repeats, err := retry.NewAllowance(cfg.Allowance())
+	if err != nil {
+		return nil, err
+	}
+	unsent, err := retry.NewUnsent(time.Duration(cfg.RepeatLimit.UnsentKeptFor), cfg.RepeatLimit.MostUnsent, time.Now)
+	if err != nil {
+		return nil, err
+	}
+	var breaker *retry.Breaker // nil is off
+	if cfg.Breaker.On {
+		if breaker, err = retry.NewBreaker(cfg.BreakerRules()); err != nil {
+			return nil, err
+		}
+	}
 	queue, err := scheduler.New(scheduler.Settings{
 		Places:     cfg.MaxCallsAtOnce,
 		KeptPlaces: cfg.PlacesKeptForChat,
@@ -65,57 +90,77 @@ func New(calls context.Context, cfg config.Config, log *slog.Logger) (*Server, e
 		AgentShare: cfg.AgentStartsPerBatch,
 		KeptTokens: cfg.TokensKeptForChat,
 		Tokens:     limits,
+		Breaker:    breaker,
 	}, time.Now)
 	if err != nil {
 		return nil, err
 	}
 	transport := newTransport(cfg)
 	return &Server{cfg: cfg, log: log, target: target, transport: transport, sender: transport,
-		queue: queue, budget: limits, runs: runs, replyTime: replyTimeout, calls: calls}, nil
+		queue: queue, budget: limits, runs: runs, repeats: repeats, unsent: unsent, prints: newFingerprinter(),
+		random: rand.Float64, stopping: make(chan struct{}), replyTime: replyTimeout, calls: calls}, nil
 }
 
 // StopQueue answers every waiting request and starts no new calls. Calls that
 // are already running go on.
-func (s *Server) StopQueue() { s.queue.Stop() }
+func (s *Server) StopQueue() {
+	s.stopOnce.Do(func() { close(s.stopping) }) // wakes those between two tries
+	s.queue.Stop()
+}
 
 // Close closes the unused connections to the provider.
 func (s *Server) Close() { s.transport.CloseIdleConnections() }
 
 // result is what happened to a request. It becomes the log line.
 type result struct {
-	request        Request
-	reason         string
-	status         int               // sent to the app; 0 if it left
+	try           // the first one, or the second if there was one
+	request       Request
+	reason        string
+	status        int           // sent to the app; 0 if it left
+	waited        time.Duration // in the queue
+	deadline      time.Time
+	slowBody      bool          // the request did not arrive in time
+	reserved      int           // tokens
+	need          runguard.Need // the same, as input and answer
+	runsForgotten int
+	identical     int    // tool calls in a row, counted up to the limit
+	unread        bool   // the loop check or the added limit could not read the body
+	addedLimit    int    // the answer limit that AEGIS added; 0 if none
+	cutOff        bool   // the reply could not be written completely
+	crashedAt     string // function and line, if AEGIS crashed
+
+	repeat      bool   // a retry by the app, of a request that was sent before
+	body        []byte // until it is known whether the request was ever sent
+	edit        edit   // what AEGIS changed in it
+	everSent    bool
+	tries       int // that may have reached the provider
+	pass        *retry.Pass
+	second      string // why there was a second try, or why not
+	firstStatus int    // of the first try, if a second one followed
+	retryWait   time.Duration
+}
+
+// try is what happened to one try. A second try starts with a new one.
+type try struct {
 	providerStatus int               // 0 if there was no answer
 	call           string            // what happened to the provider call
-	waited         time.Duration     // in the queue
 	turn           scheduler.Turn    // why it went next; empty if it never did
 	pushedOut      bool              // of a full line, for another tenant
 	blocked        scheduler.Blocked // what it waited for, if it had a turn
-	deadline       time.Time
-	slowBody       bool          // the request did not arrive in time
-	reserved       int           // tokens
-	need           runguard.Need // the same, as input and answer
 	run            *runguard.Reservation
 	runState       runguard.State
-	runsForgotten  int
-	identical      int           // tool calls in a row, counted up to the limit
-	unread         bool          // the loop check or the added limit could not read the body
-	addedLimit     int           // the answer limit that AEGIS added; 0 if none
 	used           int           // as the provider reported
 	settled        string        // what happened to the reservation
 	usageCut       bool          // the usage was too large to believe or to pay back
 	sent           bool          // the call may have reached the provider
 	pause          time.Duration // that the provider asked for
-	cutOff         bool          // the reply could not be written completely
-	crashedAt      string        // function and line, if AEGIS crashed
 }
 
 // ServeHTTP handles one request. Go runs it in a new goroutine each time.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 	reply := &trackedWriter{ResponseWriter: w}
-	res := result{call: "not_sent", deadline: start}
+	res := result{try: try{call: "not_sent"}, deadline: start}
 	// This runs when handle ends, and also when it crashes. recover stops the
 	// crash here, so Go's own server never prints its text, which could hold a
 	// key or part of a prompt.
@@ -155,6 +200,7 @@ func (s *Server) logResult(res *result, start time.Time) {
 		slog.Int64("wait_for_place_ms", res.blocked.Place.Milliseconds()),
 		slog.Int64("wait_for_tokens_ms", res.blocked.Tokens.Milliseconds()),
 		slog.Int64("wait_for_pause_ms", res.blocked.Pause.Milliseconds()),
+		slog.Int64("wait_for_breaker_ms", res.blocked.Breaker.Milliseconds()),
 		slog.Int("tokens_reserved", res.reserved),
 		slog.Int("tokens_used", res.used),
 		slog.String("reservation", res.settled),
@@ -178,6 +224,11 @@ func (s *Server) logResult(res *result, start time.Time) {
 		slog.Int64("deadline_ms", res.request.Deadline.Milliseconds()),
 		slog.String("provider_call", res.call),
 		slog.Int("provider_status", res.providerStatus),
+		slog.Bool("repeat", res.repeat),
+		slog.Int("tries", res.tries),
+		slog.String("second_try", res.second),
+		slog.Int("first_status", res.firstStatus),
+		slog.Int64("retry_wait_ms", res.retryWait.Milliseconds()),
 		slog.Bool("reply_cut_off", res.cutOff),
 		slog.String("crashed_at", res.crashedAt),
 	)
@@ -187,6 +238,7 @@ func (s *Server) logResult(res *result, start time.Time) {
 // still leaves something to log.
 func (s *Server) handle(w *trackedWriter, r *http.Request, res *result) {
 	refuse := func(no refusal) {
+		s.remember(res)
 		res.reason, res.status = no.reason, no.status
 		s.limitReply(w)
 		res.cutOff = no.write(w) != nil
@@ -228,23 +280,23 @@ func (s *Server) handle(w *trackedWriter, r *http.Request, res *result) {
 		refuse(*no)
 		return
 	}
+	s.recognise(r.Header, body, res)
 	if no := s.guardRun(body, res); no != nil {
 		refuse(*no)
 		return
 	}
 
-	got, no := s.waitAndCall(r, body, res)
-	if got != nil {
-		res.providerStatus = got.status
-	}
+	got, no := s.forward(r, body, res)
 	switch {
 	case no != nil && no.reason == reasonStopping:
 		refuse(*no)
 	case r.Context().Err() != nil:
+		s.remember(res)
 		res.reason = reasonClientLeft
 	case no != nil:
 		refuse(*no)
 	default:
+		s.remember(res)
 		res.reason, res.status = reasonForwarded, got.status
 		s.limitReply(w)
 		res.cutOff = got.write(w) != nil
@@ -264,17 +316,26 @@ var classes = map[config.Priority]scheduler.Class{
 	config.Batch:       scheduler.Batch,
 }
 
+// admit gets a place, as AdmitBefore and AdmitAgain of the scheduler do.
+type admit func(ctx context.Context, q scheduler.Request, deadline time.Time) (*scheduler.Ticket, time.Duration, error)
+
 // waitAndCall waits for a turn and makes the call. The place is given back
 // when this function ends, however it ends, and before the app gets its reply.
-func (s *Server) waitAndCall(r *http.Request, body []byte, res *result) (*answer, *refusal) {
+// It runs starting when the request has its turn.
+func (s *Server) waitAndCall(r *http.Request, body []byte, res *result, getPlace admit, starting func()) (*answer, *refusal) {
 	var got *answer
+	defer s.logBreaker()
+	defer res.pass.Return()                  // unless it was sent
 	defer func() { s.settleRun(got, res) }() // also after a crash; the place is given back first
 	// Waiting always follows the client's own signal, even when the setting
 	// for cancelling calls is off.
-	ticket, waited, err := s.queue.AdmitBefore(r.Context(), scheduler.Request{
+	ticket, waited, err := getPlace(r.Context(), scheduler.Request{
 		Class: classes[res.request.Priority], Tenant: res.request.Tenant, Tokens: res.reserved}, res.deadline)
-	res.waited, res.pushedOut = waited, errors.Is(err, scheduler.ErrPushedOut)
+	res.waited += waited
+	res.pushedOut = errors.Is(err, scheduler.ErrPushedOut)
 	switch {
+	case errors.Is(err, scheduler.ErrOpen):
+		return nil, s.circuitOpen()
 	case errors.Is(err, scheduler.ErrFull):
 		return nil, &refusal{status: http.StatusServiceUnavailable, reason: reasonQueueFull,
 			message: "too many requests of this priority are waiting", retry: true, after: s.queue.RetryAfter()}
@@ -287,14 +348,30 @@ func (s *Server) waitAndCall(r *http.Request, body []byte, res *result) (*answer
 	}
 	ending := scheduler.ClientStayed
 	defer func() { s.finish(ticket, got, res, ending) }() // also after a crash
+	starting()
 	res.turn, res.blocked = ticket.Turn(), ticket.Blocked()
 	res.call = "crashed" // replaced below, unless the call crashes
 	var no *refusal
 	got, no, res.call = s.call(r, body, res)
+	if got != nil {
+		res.providerStatus = got.status
+	}
 	if r.Context().Err() != nil {
 		ending = endingWithoutClient(got, res.call, !time.Now().Before(res.deadline))
 	}
 	return got, no
+}
+
+// logBreaker writes one line for each thing the breaker has done.
+func (s *Server) logBreaker() {
+	for _, e := range s.queue.BreakerEvents() {
+		level := slog.LevelInfo
+		if e.What == "opened" {
+			level = slog.LevelWarn
+		}
+		s.log.LogAttrs(context.Background(), level, "breaker", slog.String("event", e.What), slog.Time("at", e.At),
+			slog.Int("failed", e.Failed), slog.Int("results", e.Results))
+	}
 }
 
 // endingWithoutClient tells the scheduler whether the provider was all right

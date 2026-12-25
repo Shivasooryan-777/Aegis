@@ -37,6 +37,7 @@ type ending struct {
 	status  int
 	noRetry bool
 	tries   int
+	reasons []string // of every refusal on the way
 }
 
 // runner sends the traffic of one run. now is a clock in nanoseconds and zero
@@ -55,6 +56,7 @@ type runner struct {
 	attempts int
 	sent     int
 	reasons  map[string]int
+	byKind   map[string]map[string]int // kind of traffic, then the reason of a refusal
 	chat     []ChatResult
 	turns    map[string]turnTry        // by agent request ID
 	ends     map[string]map[string]int // kind of traffic, then how requests ended
@@ -77,6 +79,8 @@ type ChatResult struct {
 	Status    int     `json:"status"`
 	Attempts  int     `json:"attempts"`
 	NoMax     bool    `json:"no_max_tokens"`
+	// Why its attempts were refused, also if a later one was answered.
+	Reasons []string `json:"refusal_reasons,omitempty"`
 }
 
 var (
@@ -87,7 +91,7 @@ var (
 
 func newRunner(s Scenario, seed uint64, send sender, now func() int64, zero int64) *runner {
 	return &runner{s: s, seed: seed, send: send, now: now, zero: zero, limit: maxAttempts,
-		slots: make(chan struct{}, maxConnections), reasons: map[string]int{}, turns: map[string]turnTry{}, ends: map[string]map[string]int{}, agentEnd: map[string]string{}}
+		slots: make(chan struct{}, maxConnections), reasons: map[string]int{}, byKind: map[string]map[string]int{}, turns: map[string]turnTry{}, ends: map[string]map[string]int{}, agentEnd: map[string]string{}}
 }
 
 func (r *runner) at() float64 { return float64(r.now()-r.zero) / 1e9 }
@@ -158,7 +162,7 @@ func (r *runner) recordChat(q Request, e ending) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.countEnd(q.Kind, e.how)
-	r.chat = append(r.chat, ChatResult{ID: q.ID, Scheduled: q.At, Seconds: took, End: e.how, Status: e.status, Attempts: e.tries, NoMax: q.MaxTokens == 0})
+	r.chat = append(r.chat, ChatResult{ID: q.ID, Scheduled: q.At, Seconds: took, End: e.how, Status: e.status, Attempts: e.tries, NoMax: q.MaxTokens == 0, Reasons: e.reasons})
 }
 
 func (r *runner) runBatch(ctx context.Context, worker int) {
@@ -227,26 +231,30 @@ func (r *runner) runAgent(ctx context.Context, a Agent, st *agentState) {
 
 // do sends a request and its retries.
 func (r *runner) do(ctx context.Context, q Request) ending {
+	var reasons []string
 	for retry := 0; ; retry++ {
 		if ctx.Err() != nil {
-			return r.stopped(ctx, q, ending{tries: retry}, false)
+			return r.stopped(ctx, q, ending{tries: retry, reasons: reasons}, false)
 		}
 		if !r.countAttempt() {
-			return ending{how: endUnfinished, tries: retry}
+			return ending{how: endUnfinished, tries: retry, reasons: reasons}
 		}
 		r.slots <- struct{}{} // at most 50 at once, whatever the scenario says
 		r.changeBusy(1)
 		got := r.send(ctx, q, retry)
 		r.changeBusy(-1)
 		<-r.slots
-		r.countReply(got)
-		e := ending{status: got.Status, noRetry: got.NoRetry, tries: retry + 1}
+		r.countReply(q.Kind, got)
+		if got.Reason != "" {
+			reasons = append(reasons, got.Reason)
+		}
+		e := ending{status: got.Status, noRetry: got.NoRetry, tries: retry + 1, reasons: reasons}
 		switch {
 		case got.Status >= 200 && got.Status < 300:
 			e.how = endAnswered
 			return e
 		case ctx.Err() != nil:
-			return r.stopped(ctx, q, ending{tries: retry + 1}, true)
+			return r.stopped(ctx, q, ending{tries: retry + 1, reasons: reasons}, true)
 		case got.Status == 429 || got.Status == 503 || got.Status == 504:
 			e.how = endRefused
 		default:
@@ -321,7 +329,7 @@ func (r *runner) countAttempt() bool {
 	return true
 }
 
-func (r *runner) countReply(got reply) {
+func (r *runner) countReply(kind string, got reply) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if got.Sent {
@@ -329,6 +337,10 @@ func (r *runner) countReply(got reply) {
 	}
 	if got.Reason != "" {
 		r.reasons[got.Reason]++
+		if r.byKind[kind] == nil {
+			r.byKind[kind] = map[string]int{}
+		}
+		r.byKind[kind][got.Reason]++
 	}
 }
 

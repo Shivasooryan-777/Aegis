@@ -141,7 +141,7 @@ func TestForwardsRequestUnchanged(t *testing.T) {
 		b, _ := io.ReadAll(r.Body)
 		arrivals <- arrival{r.Method, r.URL.RequestURI(), r.Host, string(b), r.Header.Clone()}
 	})
-	a := start(t, p.URL, nil)
+	a := start(t, p.URL, func(c *config.Config) { c.RepeatLimit.On = false }) // it sends a request marked as a retry
 	mustPost(t, a.url+"/t/reports/v1/chat/completions?version=2", goodBody, http.Header{
 		"Authorization":           {"Bearer k"},
 		"Content-Type":            {"application/json"},

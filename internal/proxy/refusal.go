@@ -28,6 +28,8 @@ const (
 	reasonRunBudget     = "run_budget"
 	reasonRunReserved   = "run_budget_reserved"
 	reasonTooManyRuns   = "too_many_runs"
+	reasonCircuitOpen   = "circuit_open"
+	reasonRetryLimit    = "retry_limit"
 	usualRetryAfter     = time.Second
 	refusalErrorType    = "aegis"
 	headerShouldRetry   = "X-Should-Retry"

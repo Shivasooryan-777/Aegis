@@ -12,6 +12,8 @@ import (
 	"slices"
 	"sync"
 	"time"
+
+	"github.com/Shivasooryan-777/Aegis/internal/retry"
 )
 
 // Class is the kind of a request. Each class has its own waiting line.
@@ -52,13 +54,14 @@ func (Unlimited) Return(int)                                     {}
 
 // Settings are fixed when the scheduler is made.
 type Settings struct {
-	Places     int           // calls that may run at once
-	KeptPlaces int           // of those, how many agents and batch must leave for chat
-	Lines      [classes]int  // how many requests may wait, for each class
-	Overdue    time.Duration // when agents or batch go ahead of chat; 0 means never
-	AgentShare int           // agent starts for each batch start
-	KeptTokens int           // tokens that agents and batch must leave for chat
-	Tokens     Tokens        // nil means Unlimited
+	Places     int            // calls that may run at once
+	KeptPlaces int            // of those, how many agents and batch must leave for chat
+	Lines      [classes]int   // how many requests may wait, for each class
+	Overdue    time.Duration  // when agents or batch go ahead of chat; 0 means never
+	AgentShare int            // agent starts for each batch start
+	KeptTokens int            // tokens that agents and batch must leave for chat
+	Tokens     Tokens         // nil means Unlimited
+	Breaker    *retry.Breaker // nil means none; the scheduler's lock guards it
 
 	// After runs a function once, later, and returns a way to stop it. nil
 	// means Go's own timers. Tests use a clock that they move by hand.
@@ -79,6 +82,7 @@ var (
 	ErrLeft      = errors.New("the client left before its call started")
 	ErrStopped   = errors.New("the scheduler has stopped")
 	ErrDeadline  = errors.New("the deadline passed before the call started")
+	ErrOpen      = errors.New("the provider is failing, so nothing new gets in line")
 )
 
 // Turn says why a request went next.
@@ -88,6 +92,7 @@ const (
 	TurnOverdue Turn = "overdue"
 	TurnChat    Turn = "chat"
 	TurnShare   Turn = "share"
+	TurnTest    Turn = "test" // of a provider that was failing
 )
 
 type state int
@@ -111,16 +116,17 @@ type Ticket struct {
 	expired  bool // out of the line, because of its deadline
 	turn     Turn
 	started  time.Time
-	before   memory    // what to go back to if the turn is never used
-	early    time.Time // the early turn it used up, if any
-	blocked  Blocked   // until its turn: the totals on arrival. After it: its own wait
+	before   memory      // what to go back to if the turn is never used
+	early    time.Time   // the early turn it used up, if any
+	call     *retry.Call // what the breaker knows it by
+	blocked  Blocked     // until its turn: the totals on arrival. After it: its own wait
 }
 
 // Turn says why this request went next.
 func (t *Ticket) Turn() Turn { return t.turn }
 
 // Blocked says what held up the front of the line, and for how long.
-type Blocked struct{ Place, Tokens, Pause time.Duration }
+type Blocked struct{ Place, Tokens, Pause, Breaker time.Duration }
 
 // Blocked splits up the time this request waited.
 func (t *Ticket) Blocked() Blocked { return t.blocked }
@@ -132,7 +138,8 @@ const (
 	nothing blocker = iota
 	byPlace         // no place that it may use is free
 	byTokens
-	byPause // the provider said that there were too many requests
+	byPause   // the provider said that there were too many requests
+	byBreaker // the provider is failing
 )
 
 // memory is what the scheduler remembers about earlier starts.
@@ -160,6 +167,7 @@ type Scheduler struct {
 	early     [classes]time.Time // when a class was given an early turn; zero if it has none
 	earlyUsed [classes]bool      // no other early turn until a client stays to the end
 	paused    time.Time          // nothing starts before this moment
+	recovered time.Time          // when the breaker last closed; the overdue clocks start again then
 	blocker   blocker
 	tallied   time.Time // blocked counts up to this moment
 	blocked   Blocked   // totals since the start
@@ -203,8 +211,18 @@ func (s *Scheduler) Admit(ctx context.Context, q Request) (*Ticket, time.Duratio
 // AdmitBefore is Admit with a deadline. If the request has not started by then
 // it is taken out of its line.
 func (s *Scheduler) AdmitBefore(ctx context.Context, q Request, deadline time.Time) (*Ticket, time.Duration, error) {
+	return s.admit(ctx, q, deadline, false)
+}
+
+// AdmitAgain is AdmitBefore for a second try by AEGIS. It joins the back of its
+// line, and never while the provider is being tested: it has just failed.
+func (s *Scheduler) AdmitAgain(ctx context.Context, q Request, deadline time.Time) (*Ticket, time.Duration, error) {
+	return s.admit(ctx, q, deadline, true)
+}
+
+func (s *Scheduler) admit(ctx context.Context, q Request, deadline time.Time, again bool) (*Ticket, time.Duration, error) {
 	begun := s.now()
-	t, err := s.addBefore(q, deadline)
+	t, err := s.getInLine(q, deadline, again)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -226,12 +244,19 @@ func (s *Scheduler) AdmitBefore(ctx context.Context, q Request, deadline time.Ti
 func (s *Scheduler) add(q Request) (*Ticket, error) { return s.addBefore(q, time.Time{}) }
 
 func (s *Scheduler) addBefore(q Request, deadline time.Time) (*Ticket, error) {
+	return s.getInLine(q, deadline, false)
+}
+
+func (s *Scheduler) getInLine(q Request, deadline time.Time, again bool) (*Ticket, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.stopped {
 		return nil, ErrStopped
 	}
 	t := &Ticket{Request: q, s: s, deadline: deadline, arrived: s.now(), ready: make(chan struct{})}
+	if s.keepsOut(q, again, t.arrived) {
+		return nil, ErrOpen
+	}
 	s.tally(t.arrived)
 	t.blocked = s.blocked
 	s.lines[q.Class] = append(s.lines[q.Class], t)
@@ -252,6 +277,26 @@ func (s *Scheduler) addBefore(q Request, deadline time.Time) (*Ticket, error) {
 	s.remove(t)
 	t.state = done
 	return nil, ErrFull
+}
+
+// keepsOut tells whether the breaker refuses a new request. One may still wait
+// to become the next test, if nobody of its own or a higher priority does.
+// Otherwise a batch call that has been in line for long would do the testing,
+// and it takes much longer than a chat call.
+func (s *Scheduler) keepsOut(q Request, again bool, now time.Time) bool {
+	if s.healthy(now) {
+		return false
+	}
+	ahead := 0
+	for class := Interactive; class <= q.Class; class++ {
+		ahead += len(s.lines[class])
+	}
+	return again || ahead > 0
+}
+
+// healthy tells whether the breaker is closed, or there is none.
+func (s *Scheduler) healthy(now time.Time) bool {
+	return s.set.Breaker == nil || s.set.Breaker.State(now) == retry.Closed
 }
 
 // toPushOut finds the newest request of the tenant with the most in line. The
@@ -317,6 +362,7 @@ func (s *Scheduler) confirm(ctx context.Context, t *Ticket) error {
 		s.free(t)
 		s.set.Tokens.Return(t.Tokens)
 		s.forgetTurn(t)
+		s.endForBreaker(t, retry.Neither, s.now())
 	}
 	t.state = done
 	s.startNext() // others may have been waiting behind it
@@ -332,7 +378,7 @@ func (s *Scheduler) forgetTurn(t *Ticket) {
 	case s.memory.latestOf[t.Class] == t:
 		s.memory.lastStart[t.Class] = t.before.lastStart[t.Class]
 	}
-	if s.early[t.Class].IsZero() {
+	if s.early[t.Class].IsZero() && s.healthy(s.now()) {
 		s.early[t.Class] = t.early
 	}
 	t.before = memory{}
@@ -361,6 +407,7 @@ type Result struct {
 	Settled bool          // Used is known; otherwise the reservation is kept
 	Used    int           // tokens
 	Pause   time.Duration // the provider asked for this pause; 0 means none
+	Health  retry.Outcome // what the call says about the provider
 }
 
 // Release gives the place back after a call whose client stayed.
@@ -394,13 +441,14 @@ func (t *Ticket) Finish(r Result) (cut bool) {
 	case r.Settled && settles:
 		cut = settler.Settle(now, t.Tokens, r.Used)
 	}
+	s.endForBreaker(t, r.Health, now)
 	if until := now.Add(r.Pause); r.Pause > 0 && until.After(s.paused) {
 		s.paused = until // a pause can get longer, never shorter
 	}
 	switch {
 	case r.Ending == ClientStayed:
 		s.earlyUsed[t.Class] = false
-	case r.Ending == ClientLeft && t.Class != Interactive && !s.earlyUsed[t.Class]:
+	case r.Ending == ClientLeft && t.Class != Interactive && !s.earlyUsed[t.Class] && !t.call.IsTest() && s.healthy(now):
 		s.early[t.Class], s.earlyUsed[t.Class] = now, true
 	}
 	held := now.Sub(t.started)
@@ -410,6 +458,52 @@ func (t *Ticket) Finish(r Result) (cut bool) {
 	s.average, s.ended = held, true
 	s.startNext()
 	return cut
+}
+
+// endForBreaker passes on how a call ended, and does what a change of the
+// breaker's state asks for. It must run for every ticket that had a place.
+func (s *Scheduler) endForBreaker(t *Ticket, how retry.Outcome, now time.Time) {
+	if s.set.Breaker == nil {
+		return
+	}
+	before := s.healthy(now)
+	s.set.Breaker.End(now, t.call, how)
+	switch after := s.healthy(now); {
+	case before && !after:
+		s.early = [classes]time.Time{} // the provider is not all right
+	case !before && after:
+		// Nothing but tests could start, so agents and batch have all waited too
+		// long. Without this they would go ahead of chat now.
+		s.recovered = now
+	}
+}
+
+// BreakerClosed tells whether new requests are let in as usual.
+func (s *Scheduler) BreakerClosed() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.healthy(s.now())
+}
+
+// AfterBreaker is when to try again after ErrOpen.
+func (s *Scheduler) AfterBreaker() time.Duration {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.set.Breaker == nil {
+		return minRetryAfter
+	}
+	return s.set.Breaker.RetryAfter(s.now())
+}
+
+// BreakerEvents hands over what the breaker did since the last time. The caller
+// logs it, so that nobody writes a log while holding the lock.
+func (s *Scheduler) BreakerEvents() []retry.Event {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.set.Breaker == nil {
+		return nil
+	}
+	return s.set.Breaker.Events()
 }
 
 // late tells whether the deadline has passed.
@@ -440,16 +534,20 @@ func (s *Scheduler) tally(now time.Time) {
 		s.blocked.Tokens += d
 	case byPause:
 		s.blocked.Pause += d
+	case byBreaker:
+		s.blocked.Breaker += d
 	}
 }
 
 // nextBlocker says what holds up the front of the line from now on.
-func (s *Scheduler) nextBlocker(now time.Time, tokenWait time.Duration) blocker {
+func (s *Scheduler) nextBlocker(now time.Time, tokenWait, breakerWait time.Duration) blocker {
 	switch {
 	case len(s.lines[Interactive])+len(s.lines[Agent])+len(s.lines[Batch]) == 0:
 		return nothing
 	case now.Before(s.paused):
 		return byPause
+	case breakerWait >= 0:
+		return byBreaker
 	case tokenWait >= 0:
 		return byTokens
 	}
@@ -468,14 +566,21 @@ func (s *Scheduler) startNext() {
 	now := s.now()
 	s.tally(now)
 	s.expire(now)
-	tokenWait := time.Duration(-1) // nobody is waiting for tokens
+	tokenWait := time.Duration(-1)   // nobody is waiting for tokens
+	breakerWait := time.Duration(-1) // it is not in the way
 	for s.inUse < s.set.Places && !now.Before(s.paused) {
+		if s.set.Breaker != nil {
+			if ok, wait := s.set.Breaker.MayStart(now); !ok {
+				breakerWait = max(wait, 0)
+				break
+			}
+		}
 		t, turn := s.choose(now)
 		if t == nil {
 			break
 		}
 		keep := 0
-		if turn == TurnShare {
+		if turn == TurnShare || (turn == TurnTest && t.Class != Interactive) {
 			keep = s.set.KeptTokens
 		}
 		// The place is known to be free, so tokens and place go together.
@@ -486,12 +591,15 @@ func (s *Scheduler) startNext() {
 		}
 		s.grant(t, turn, now)
 	}
-	s.blocker = s.nextBlocker(now, tokenWait)
-	s.setAlarm(now, tokenWait)
+	s.blocker = s.nextBlocker(now, tokenWait, breakerWait)
+	s.setAlarm(now, tokenWait, breakerWait)
 }
 
 // choose picks the request whose turn it is, or none.
 func (s *Scheduler) choose(now time.Time) (*Ticket, Turn) {
+	if !s.healthy(now) {
+		return s.chooseTest()
+	}
 	if class, found := s.overdue(now); found {
 		return s.head(class), TurnOverdue
 	}
@@ -507,6 +615,20 @@ func (s *Scheduler) choose(now time.Time) (*Ticket, Turn) {
 		return s.head(Batch), TurnShare
 	case agents:
 		return s.head(Agent), TurnShare
+	}
+	return nil, ""
+}
+
+// chooseTest picks the next test of a provider that was failing: chat first,
+// because its calls are short, then agents, then batch. Nothing is overdue here.
+func (s *Scheduler) chooseTest() (*Ticket, Turn) {
+	for class := range classes {
+		if class != Interactive && s.lowInUse >= s.set.Places-s.set.KeptPlaces {
+			break
+		}
+		if len(s.lines[class]) > 0 {
+			return s.head(class), TurnTest
+		}
 	}
 	return nil, ""
 }
@@ -532,8 +654,9 @@ func (s *Scheduler) overdue(now time.Time) (Class, bool) {
 }
 
 // waitingSince is the later of the class's last start and the arrival of its
-// oldest waiting request, or sooner if it has an early turn. counts is false if the class cannot become overdue
-// now: nothing waits, or chat waits and is owed a start before this class goes
+// oldest waiting request, and never before the breaker last closed. An early
+// turn makes it sooner. counts is false if the class cannot become overdue now:
+// nothing waits, or chat waits and is owed a start before this class goes
 // ahead of it again. Without that rule, slow calls could make both classes
 // overdue all the time, and chat would never get a place.
 func (s *Scheduler) waitingSince(class Class) (since time.Time, counts bool) {
@@ -544,6 +667,9 @@ func (s *Scheduler) waitingSince(class Class) (since time.Time, counts bool) {
 	since = line[0].arrived
 	if last := s.memory.lastStart[class]; last.After(since) {
 		since = last
+	}
+	if s.recovered.After(since) {
+		since = s.recovered
 	}
 	// An early turn is for a request that is waiting already or arrives within
 	// the overdue time. It makes the class overdue from that moment on.
@@ -566,8 +692,12 @@ func (s *Scheduler) grant(t *Ticket, turn Turn, now time.Time) {
 		s.tenants[t.Class] = append(slices.Delete(row, 0, 1), t.Tenant)
 	}
 	t.state, t.turn, t.started = granted, turn, now
-	t.blocked = Blocked{s.blocked.Place - t.blocked.Place, s.blocked.Tokens - t.blocked.Tokens, s.blocked.Pause - t.blocked.Pause}
+	t.blocked = Blocked{Place: s.blocked.Place - t.blocked.Place, Tokens: s.blocked.Tokens - t.blocked.Tokens,
+		Pause: s.blocked.Pause - t.blocked.Pause, Breaker: s.blocked.Breaker - t.blocked.Breaker}
 	s.inUse++
+	if s.set.Breaker != nil {
+		t.call = s.set.Breaker.Start(now)
+	}
 	m := &s.memory
 	m.latest, m.latestOf[t.Class], m.lastStart[t.Class] = t, t, now
 	switch t.Class {
@@ -589,10 +719,10 @@ func (s *Scheduler) grant(t *Ticket, turn Turn, now time.Time) {
 }
 
 // setAlarm makes the scheduler look again at the next moment that matters: there
-// are enough tokens, a pause is over, a class becomes overdue or a deadline
-// passes. Without a free place only deadlines matter: the end of a call starts
+// are enough tokens, a pause is over, the breaker lets a test start, a class
+// becomes overdue or a deadline passes. Without a free place only deadlines matter: the end of a call starts
 // the next one.
-func (s *Scheduler) setAlarm(now time.Time, tokenWait time.Duration) {
+func (s *Scheduler) setAlarm(now time.Time, tokenWait, breakerWait time.Duration) {
 	next := time.Duration(-1)
 	sooner := func(d time.Duration) {
 		if d >= 0 && (next < 0 || d < next) {
@@ -604,6 +734,8 @@ func (s *Scheduler) setAlarm(now time.Time, tokenWait time.Duration) {
 	case s.inUse >= s.set.Places || !waiting:
 	case now.Before(s.paused):
 		sooner(s.paused.Sub(now))
+	case breakerWait >= 0:
+		sooner(breakerWait)
 	default:
 		sooner(tokenWait)
 		for _, class := range []Class{Agent, Batch} {

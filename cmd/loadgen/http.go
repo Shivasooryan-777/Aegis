@@ -161,7 +161,8 @@ type Totals struct {
 type Record struct {
 	Kind      string `json:"kind"`
 	RequestID string `json:"request_id"`
-	Attempt   int    `json:"attempt"`
+	Attempt   int    `json:"attempt"`        // as the provider counted
+	Sender    string `json:"sender_attempt"` // as this program numbered it
 	Accepted  int    `json:"accepted"`
 	Start     int64  `json:"start_ns"`
 	Stop      int64  `json:"stop_ns"`
