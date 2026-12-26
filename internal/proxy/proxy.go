@@ -3,7 +3,7 @@
 // Requests wait in a bounded queue for their turn, by priority and tenant, and
 // for enough tokens. Agent runs have a budget, and agents that repeat themselves
 // are stopped. A failed call can be tried once more, repeats are limited, and a
-// circuit breaker holds calls back while the provider is failing.
+// circuit breaker, off by default, can hold calls back while the provider is failing.
 package proxy
 
 import (

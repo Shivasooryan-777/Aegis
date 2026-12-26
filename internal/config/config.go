@@ -106,6 +106,9 @@ type RepeatLimit struct {
 	KeptForChat   int      `json:"kept_for_chat"` // of the saved ones
 	UnsentKeptFor Duration `json:"unsent_kept_for"`
 	MostUnsent    int      `json:"most_unsent"`
+	// What an agent is told when its repeat is refused; 0 makes the refusal final,
+	// as it always is for chat and batch. A final one would end a whole agent run.
+	AgentRetryAfter Duration `json:"agent_retry_after"`
 }
 
 // Breaker is about a provider that is failing.
@@ -119,6 +122,8 @@ type Breaker struct {
 	TestsToClose   int      `json:"tests_to_close"`
 	TestHandOver   Duration `json:"test_hand_over"`
 	TimeForTests   Duration `json:"time_for_tests"` // added to Retry-After
+	// The most whole seconds that chance adds to Retry-After; 0 switches it off.
+	RetryAfterSpread Duration `json:"retry_after_spread"`
 }
 
 // The answer limits that AEGIS can add to a request.
@@ -204,8 +209,9 @@ func Default() Config {
 		AddedLimitField:        FieldMaxTokens,
 		SecondTry:              SecondTry{On: true, LongestWait: Duration(500 * time.Millisecond)},
 		RepeatLimit: RepeatLimit{On: true, Percent: 10, MostSaved: 20, KeptForChat: 10,
-			UnsentKeptFor: Duration(2 * time.Minute), MostUnsent: 10_000},
-		Breaker: Breaker{On: true, Results: 20, MinResults: 10, FailurePercent: 50, ResultsExpire: Duration(time.Minute),
+			UnsentKeptFor: Duration(2 * time.Minute), MostUnsent: 10_000, AgentRetryAfter: Duration(5 * time.Second)},
+		// Off since the simulations in docs/DESIGN.md section 3.7.
+		Breaker: Breaker{On: false, Results: 20, MinResults: 10, FailurePercent: 50, ResultsExpire: Duration(time.Minute),
 			OpenFor: Duration(3 * time.Second), TestsToClose: 2, TestHandOver: Duration(10 * time.Second), TimeForTests: Duration(3 * time.Second)},
 		QueueLengths:          QueueLengths{Interactive: 50, Agent: 50, Batch: 100},
 		MaxRequestsAtOnce:     280,
@@ -368,6 +374,8 @@ func (c Config) checkRetries(check func(ok bool, format string, args ...any)) {
 	check(r.KeptForChat >= 0 && r.KeptForChat < max(r.MostSaved, 1), "repeat_limit: kept_for_chat must be 0 or more and lower than most_saved")
 	check(r.UnsentKeptFor > 0 && r.UnsentKeptFor <= hour, "repeat_limit: unsent_kept_for must be above 0 and at most 1h")
 	check(r.MostUnsent >= 1 && r.MostUnsent <= 100_000, "repeat_limit: most_unsent must be from 1 to 100000")
+	check(r.AgentRetryAfter >= 0 && r.AgentRetryAfter <= Duration(time.Minute) && r.AgentRetryAfter%Duration(time.Second) == 0,
+		"repeat_limit: agent_retry_after must be whole seconds from 0s to 1m")
 	b := c.Breaker
 	check(b.Results >= 1 && b.Results <= 1000, "breaker: results must be from 1 to 1000")
 	check(b.MinResults >= 1 && b.MinResults <= max(b.Results, 1), "breaker: min_results must be from 1 to results")
@@ -377,6 +385,8 @@ func (c Config) checkRetries(check func(ok bool, format string, args ...any)) {
 	check(b.TestsToClose >= 1 && b.TestsToClose <= 100, "breaker: tests_to_close must be from 1 to 100")
 	check(b.TestHandOver > 0 && b.TestHandOver <= hour, "breaker: test_hand_over must be above 0 and at most 1h")
 	check(b.TimeForTests >= 0 && b.TimeForTests <= Duration(time.Minute), "breaker: time_for_tests must be from 0s to 1m")
+	check(b.RetryAfterSpread >= 0 && b.RetryAfterSpread <= Duration(time.Minute) && b.RetryAfterSpread%Duration(time.Second) == 0,
+		"breaker: retry_after_spread must be whole seconds from 0s to 1m")
 }
 
 // Allowance are the settings of the limit on repeats.

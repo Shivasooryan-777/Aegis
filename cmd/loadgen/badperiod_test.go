@@ -265,13 +265,27 @@ func TestBadPeriod(t *testing.T) {
 	if n, err := strconv.Atoi(os.Getenv("AEGIS_SEEDS")); err == nil {
 		seeds = uint64(n)
 	}
+	// Every switch is set here, so that the variants keep their meaning.
+	variant := func(second, limit, breaker bool, agentAfter time.Duration) func(*config.Config) {
+		return func(c *config.Config) {
+			c.SecondTry.On, c.RepeatLimit.On, c.Breaker.On = second, limit, breaker
+			c.RepeatLimit.AgentRetryAfter = config.Duration(agentAfter)
+		}
+	}
 	table := map[string][]seen{}
 	for seed := uint64(100); seed < 100+seeds; seed++ {
 		if os.Getenv("AEGIS_TABLE") != "" {
-			table["today"] = append(table["today"], look(pretendRun(t, seed, func(c *config.Config) { c.SecondTry.On, c.RepeatLimit.On, c.Breaker.On = false, false, false })))
-			table["limit"] = append(table["limit"], look(pretendRun(t, seed, func(c *config.Config) { c.Breaker.On = false })))
+			table["today"] = append(table["today"], look(pretendRun(t, seed, variant(false, false, false, 0))))
+			table["limit"] = append(table["limit"], look(pretendRun(t, seed, variant(true, true, false, 0))))
 		}
-		s := look(pretendRun(t, seed, nil))
+		// The defaults: no breaker, and an agent is not told to stop.
+		d := look(pretendRun(t, seed, nil))
+		table["default"] = append(table["default"], d)
+		if d.Repeats.Repeats*10 > d.Repeats.Originals || d.Opened != 0 || d.AgentsEnded != 0 || d.ChatTurnedAway != 0 || d.SafetyLimit != 0 {
+			t.Errorf("seed %d, defaults: %+v", seed, d)
+		}
+		// The same with the breaker, and a final refusal for agents.
+		s := look(pretendRun(t, seed, variant(true, true, true, 0)))
 		table["both"] = append(table["both"], s)
 		if s.Repeats.Repeats*10 > s.Repeats.Originals {
 			t.Errorf("seed %d: %.1f%% repeats", seed, s.Repeats.Percent)

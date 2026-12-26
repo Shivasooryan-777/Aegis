@@ -110,6 +110,16 @@ func (l *lab) ask(ctx context.Context, h http.Header, body string) got {
 	return got{w.Code, reasonIn(w.Body.String()), w.Header()}
 }
 
+// withBreaker switches the breaker on, which is off by default.
+func withBreaker(change func(*config.Config)) func(*config.Config) {
+	return func(c *config.Config) {
+		c.Breaker.On = true
+		if change != nil {
+			change(c)
+		}
+	}
+}
+
 // save fills the allowance.
 func (l *lab) save(repeats int) {
 	for range repeats * 10 {
@@ -260,12 +270,12 @@ func TestSecondTryThatIsNeverSent(t *testing.T) {
 		{name: "the line is full, and there was no answer", saved: 15, first: step{drop: true}, change: func(c *config.Config) { onePlace(c); c.QueueLengths.Agent = 0 },
 			during: takePlace, status: 502, reason: reasonUnreachable, second: secondQueueFull, others: 1},
 		{name: "the breaker opens between the tries", saved: 15, first: step{status: failed, after: "2"},
-			change: func(c *config.Config) { c.Breaker.Results, c.Breaker.MinResults = 2, 2 },
+			change: withBreaker(func(c *config.Config) { c.Breaker.Results, c.Breaker.MinResults = 2, 2 }),
 			during: func(l *lab, _ context.CancelFunc) {
 				time.Sleep(time.Second)
 				l.ask(l.Context(), named(http.Header{}, "fails"), goodBody)
 			}, status: failed, reason: reasonForwarded, second: secondOpen, others: 1},
-		{name: "this failure opens the breaker", saved: 15, first: step{status: failed}, change: func(c *config.Config) { c.Breaker.MinResults = 1 },
+		{name: "this failure opens the breaker", saved: 15, first: step{status: failed}, change: withBreaker(func(c *config.Config) { c.Breaker.MinResults = 1 }),
 			status: failed, reason: reasonForwarded, second: secondOpen},
 		{name: "the run is over its budget", saved: 15, first: step{status: failed}, change: runCalls(1),
 			status: failed, reason: reasonForwarded, second: secondRunBudget},
@@ -375,6 +385,63 @@ func TestRefusedRepeatInARun(t *testing.T) {
 		}
 		if calls, tokens, held := runUsed(l.s, "r"); calls+tokens+held != 0 {
 			t.Errorf("%d calls, %d tokens, %d held", calls, tokens, held)
+		}
+	})
+}
+
+// A final retry_limit would end a whole agent run, so an agent may come back.
+// For chat and batch it is final.
+func TestRetryLimitByPriority(t *testing.T) {
+	final := func(c *config.Config) { c.RepeatLimit.AgentRetryAfter = 0 }
+	for _, tt := range []struct {
+		priority    config.Priority
+		change      func(*config.Config)
+		after, stop string // Retry-After and x-should-retry
+	}{
+		{config.Interactive, nil, "", "false"}, {config.Agent, nil, "5", ""}, {config.Batch, nil, "", "false"},
+		{config.Agent, final, "", "false"},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			l := inLab(t, tt.change, status(200))
+			h := marked("1")
+			h.Set(headerPriority, string(tt.priority))
+			g := l.ask(t.Context(), h, goodBody)
+			if g.status != 503 || g.reason != reasonRetryLimit || g.header.Get("Retry-After") != tt.after || g.header.Get(headerShouldRetry) != tt.stop || len(l.called()) != 0 {
+				t.Errorf("%s: got %+v after %d calls", tt.priority, g, len(l.called()))
+			}
+		})
+	}
+}
+
+// An agent is refused, comes back and gets through once the allowance has filled
+// up. Being refused does not make its repeat free.
+func TestAgentGetsThroughLater(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := inLab(t, nil, status(200))
+		ask := func(retry string) got {
+			h := inRun("r")
+			h.Set(headerRetryCount, retry)
+			return l.ask(t.Context(), h, goodBody)
+		}
+		l.save(10) // all of it is kept for chat
+		for _, retry := range []string{"1", "2", "3"} {
+			if g := ask(retry); g.reason != reasonRetryLimit || len(l.called()) != 0 {
+				t.Fatalf("retry %s: %+v after %d calls", retry, g, len(l.called()))
+			}
+			time.Sleep(5 * time.Second)
+		}
+		if !l.s.unsent.Empty() || l.s.repeats.Level() != 1000 {
+			t.Errorf("a refused repeat was remembered as unsent, or cost something: %d left", l.s.repeats.Level())
+		}
+		l.save(1)
+		if g := ask("4"); g.status != 200 || len(l.called()) != 1 {
+			t.Errorf("got %+v after %d calls", g, len(l.called()))
+		}
+		if l.s.repeats.Level() != 1000 {
+			t.Errorf("%d left, want 1000: it is a repeat and is paid for", l.s.repeats.Level())
+		}
+		if calls, _, held := runUsed(l.s, "r"); calls != 1 || held != 0 {
+			t.Errorf("run guard: %d calls, %d tokens held; want 1 and 0", calls, held)
 		}
 	})
 }
@@ -538,7 +605,7 @@ func TestEveryEndingOfATest(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				l := inLab(t, tt.change, func(call int, _ string) step {
+				l := inLab(t, withBreaker(tt.change), func(call int, _ string) step {
 					switch {
 					case call <= 10:
 						return step{status: 500}
@@ -592,7 +659,7 @@ func TestEveryEndingOfATest(t *testing.T) {
 
 func TestCircuitOpenRefusal(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		l := inLab(t, nil, func(call int, _ string) step {
+		l := inLab(t, withBreaker(nil), func(call int, _ string) step {
 			if call <= 10 {
 				return step{status: 500}
 			}
@@ -631,10 +698,45 @@ func TestCircuitOpenRefusal(t *testing.T) {
 	})
 }
 
+// Chance can add whole seconds to the Retry-After of circuit_open. It is off
+// unless the setting is above 0, and then no random number is asked for.
+func TestRetryAfterSpread(t *testing.T) {
+	for _, tt := range []struct {
+		spread time.Duration
+		random float64
+		want   string // 3 s open and 3 s for the tests, and the extra
+	}{{0, 0.999, "6"}, {3 * time.Second, 0, "6"}, {3 * time.Second, 0.5, "8"}, {3 * time.Second, 0.999, "9"}} {
+		synctest.Test(t, func(t *testing.T) {
+			l := inLab(t, func(c *config.Config) {
+				c.SecondTry.On, c.Breaker.On = false, true
+				if tt.spread > 0 { // or else this tests the default
+					c.Breaker.RetryAfterSpread = config.Duration(tt.spread)
+				}
+			}, func(int, string) step { return step{status: 500} })
+			asked := 0
+			l.s.random = func() float64 { asked++; return tt.random }
+			for range 10 {
+				l.ask(t.Context(), nil, goodBody)
+			}
+			ctx, leave := context.WithCancel(t.Context())
+			gone := make(chan struct{})
+			go func() { l.ask(ctx, nil, goodBody); close(gone) }() // has the seat for the next test
+			synctest.Wait()
+			asked = 0 // each failed call before asked for one too
+			g := l.ask(t.Context(), nil, goodBody)
+			if g.reason != reasonCircuitOpen || g.header.Get("Retry-After") != tt.want || (asked > 0) != (tt.spread > 0) {
+				t.Errorf("%+v: %q, Retry-After %q, %d random numbers", tt, g.reason, g.header.Get("Retry-After"), asked)
+			}
+			leave()
+			<-gone
+		})
+	}
+}
+
 // A 429 is about how often AEGIS asks, not about the provider's health.
 func Test429DoesNotOpenTheBreaker(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		l := inLab(t, nil, status(429))
+		l := inLab(t, withBreaker(nil), status(429))
 		for range 30 {
 			l.ask(t.Context(), nil, goodBody)
 		}
@@ -755,7 +857,7 @@ func (f failing) RoundTrip(r *http.Request) (*http.Response, error) {
 func TestNoSecretsFromRetries(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const secret = `{"messages":["SECRET-PROMPT"]}`
-		l := inLab(t, nil, func(int, string) step { return step{status: 500, body: "SECRET-ANSWER"} })
+		l := inLab(t, withBreaker(nil), func(int, string) step { return step{status: 500, body: "SECRET-ANSWER"} })
 		l.save(2)
 		for i := range 30 {
 			l.ask(t.Context(), http.Header{"Authorization": {"Bearer SECRET-KEY"}, headerRetryCount: {fmt.Sprint(i % 3)}}, secret)

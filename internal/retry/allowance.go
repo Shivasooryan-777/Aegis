@@ -106,3 +106,11 @@ func Wait(told, most time.Duration, random float64) time.Duration {
 	}
 	return time.Duration(random * float64(most))
 }
+
+// Spread is a random number of whole seconds from 0 to most, each as likely as
+// the others. Refused requests wait this much longer, so that they do not all
+// come back at the same time. random is from 0 up to 1.
+func Spread(most time.Duration, random float64) time.Duration {
+	choices := int64(most/time.Second) + 1
+	return time.Duration(int64(random*float64(choices))) * time.Second
+}

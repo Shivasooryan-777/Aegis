@@ -365,14 +365,16 @@ In every case the allowance, the run guard's call and the tokens come back exact
 
 | Header | AEGIS treats it as | Effect |
 |---|---|---|
-| 1 or more, and an earlier try was sent to the provider | A repeat | Costs 1 from the allowance. With none left: 503 `retry_limit` |
+| 1 or more, and an earlier try was sent to the provider | A repeat | Costs 1 from the allowance. With none left: 503 `retry_limit`, final for chat and batch |
 | 1 or more, but no try was ever sent | An original | Same as an original |
 | 0 | An original | Adds 0.1 to the allowance once sent |
 | Missing or not a number | An original, because AEGIS cannot tell | Same as an original |
 
+**For agents, `retry_limit` is temporary:** it comes with `Retry-After: 5` and without `x-should-retry: false`. The 5 s are a setting, `agent_retry_after`, and were not tuned; 0 makes it final. An agent that is told not to try again loses its whole run over one call, and the allowance fills up again. Being refused does not make the repeat free: when the agent comes back, it still costs 1.
+
 AEGIS does not guess that an unmarked request is a retry by comparing it with others, because two users can honestly ask the same thing.
 
-**When it cannot tell,** an unmarked retry is let through like any other request and even adds 0.1 to the allowance. The 10% limit does not hold for such apps. They are still held back by the open breaker, the queue, the token budget and, for agents, the run budget. The metrics count requests without the header, so the gap is visible.
+**When it cannot tell,** an unmarked retry is let through like any other request and even adds 0.1 to the allowance. The 10% limit does not hold for such apps. They are still held back by the open breaker (if it is switched on), the queue, the token budget and, for agents, the run budget. The metrics count requests without the header, so the gap is visible.
 
 **Retries of requests that were never sent.** If AEGIS refused a request, or its client left the queue, the provider never saw it. Its retry is not a repeat, so it costs nothing and cannot get `retry_limit`. AEGIS recognises these with a small, short-lived memory:
 
@@ -398,15 +400,50 @@ The count matters when two users of one tenant send the same text. If one was se
 
 A repeat that is allowed but then never sent, for example because the queue is full, gets its 1 back.
 
-**Example.** The allowance is 0. Chat request A arrives while the breaker is open and gets `circuit_open`. Its retry comes 3 s later with count 1. The hash is found, so it passes as an original and adds 0.1 once sent. Request B was sent and the provider answered 500. Its retry is not in the memory, so it needs 1 from the allowance, and gets `retry_limit`.
+**Example,** with the breaker switched on. The allowance is 0. Chat request A arrives while the breaker is open and gets `circuit_open`. Its retry comes 3 s later with count 1. The hash is found, so it passes as an original and adds 0.1 once sent. Request B was sent and the provider answered 500. Its retry is not in the memory, so it needs 1 from the allowance, and gets `retry_limit`.
 
-**The circuit breaker** has three states:
+**Why the breaker is off by default.** Four variants were compared in the simulation: the real AEGIS code and the frozen load, with a played provider and fake time. **These are simulation results, not real runs.** Seeds 1 to 3 were not used.
+
+| Variant | Second try and limit on repeats | Breaker | `retry_limit` for agents |
+|---|---|---|---|
+| Today | Off | Off | Never sent |
+| A | On | On | Final |
+| B | On | On, with 0 to 3 s of chance added to `Retry-After` | Final |
+| C | On | Off | Final |
+| **D, the default** | On | Off | Temporary, 5 s |
+
+1. **First rule, seeds 100 to 159, fixed before the numbers for A, B and C.** The best variant has the fewest seeds that miss any of targets 1, 2, 6 and 8. The breaker stays on if A or B is within 2 seeds of C. Otherwise stop. The result was A 14, B 26 and C 0 of 60, so it stopped.
+2. **That rule did not count healthy agents.** C told at least one of them to stop in all 60 runs, because a final `retry_limit` ends an agent's run. So C was not taken, and D was made.
+3. **Second rule, fixed before the numbers for D.** At most 2 of 60 seeds miss any of the four targets, a healthy agent is told to stop in at most 2 of 60 runs, and healthy agents finish at least as many turns as in A (middle values). D met it with seeds 100 to 159, and again with the new seeds 200 to 259.
+
+Each cell shows seeds 100 to 159, then 200 to 259. Ranges are lowest / middle / highest.
+
+| | Today | A | D |
+|---|---|---|---|
+| Seeds that miss target 1 | 0, 0 | 7, 4 | 0, 0 |
+| Target 2 | 0, 0 | 8, 9 | 0, 0 |
+| Target 6 | 60, 60 | 0, 0 | 0, 0 |
+| Target 8 | 0, 0 | 0, 0 | 0, 0 |
+| Any of the four | 60, 60 | 14, 13 | **0, 0** |
+| Runs in which a healthy agent was told to stop | 0, 0 | 2, 1 | **0, 0** |
+| Healthy agents' turns finished, of 56 | 29 / 34 / 41, 29 / 34 / 39 | 24 / 28.5 / 34, 22 / 29 / 32 | 27 / 32 / 37, 26 / 32 / 36 |
+| Chat p95 against chat alone | 1.10 / 1.24 / 1.46, 1.12 / 1.27 / 1.55 | 1.13 / 1.30 / 3.61, 1.13 / 1.34 / 2.93 | 1.10 / 1.23 / 1.46, 1.12 / 1.26 / 1.55 |
+| Chat answered, 70 to 100 s | 23 / 38 / 55, 22 / 37.5 / 50 | 20 / 29.5 / 57, 15 / 30 / 49 | 20 / 29.5 / 42, 16 / 29 / 39 |
+| Calls while the provider is failing | 116 / 150.5 / 200, 107 / 149.5 / 175 | 18 / 21 / 39, 18 / 21 / 38 | 105 / 126 / 162, 94 / 125 / 151 |
+| Repeats divided by originals, % | 17.5 / 25.1 / 33.0, 15.9 / 25.0 / 29.9 | 0.6 / 2.2 / 4.1, 0.6 / 2.1 / 4.0 | 6.6 / 7.0 / 7.4, 6.6 / 7.0 / 7.5 |
+| The same with agent turns begun again counted as repeats, % | 18.0 / 25.9 / 34.0, 16.5 / 26.0 / 31.3 | 0.6 / 2.7 / 4.7, 0.9 / 2.4 / 4.5 | 7.4 / 8.2 / 8.9, 7.3 / 8.0 / 8.8 |
+
+- **The cost: with the breaker off, AEGIS sends about 6 times as many calls to a failing provider** (126 against 21, middle values).
+- **Why A misses targets.** Refused chat keeps its connections while it waits for its `Retry-After`. New chat then waits for a connection and in line after the bad period (target 1). Chat due just before the bad period meets the open breaker on its retry (target 2). Without the breaker most of those requests fail with the provider's 500, which target 2 does not count.
+- **Not tested:** a provider that hangs instead of failing quickly, a provider that gets worse from extra calls, and apps that free their connection while they wait for their next try. In those cases the breaker may be worth switching on.
+
+**The circuit breaker** is off by default. When it is switched on, it has three states:
 
 - **Closed (normal).** It remembers the last 20 results for 60 s. With at least 10 results and half or more failed, it opens.
 - **Open.** Lasts 3 s *(start)*. Nothing is sent. Requests already in line stay until their deadline.
 - **Testing.** One request at a time is sent: chat, then agents, then batch. Two successes in a row close it and clear its memory. One failure opens it again.
 
-**New requests while it is not closed** get 503 `circuit_open`, with one exception: a request may wait to be the next test if nobody of its own or a higher priority is waiting. Without this a batch request that is already in line would do the testing, and its answer takes much longer. `Retry-After` is the rest of the open time plus 3 s for the tests *(start)*, so 3 to 6 s.
+**New requests while it is not closed** get 503 `circuit_open`, with one exception: a request may wait to be the next test if nobody of its own or a higher priority is waiting. Without this a batch request that is already in line would do the testing, and its answer takes much longer. `Retry-After` is the rest of the open time plus 3 s for the tests *(start)*, so 3 to 6 s. The setting `retry_after_spread` can add a random number of whole seconds. It is off: in the simulation 0 to 3 s more made target 1 worse (21 seeds of 60 missed it instead of 7), because refused chat held its connections longer.
 
 **Results from before do not count.** Every change of state begins a new period, and each call belongs to the period it started in. A late result gives back its place and tokens, and says nothing to the breaker.
 
@@ -420,7 +457,7 @@ With one provider there is nowhere else to go, so an open breaker always refuses
 
 **Three switches** turn off the second try, the limit on repeats and the breaker. With all three off, 60 simulated runs gave exactly the results of the code before.
 
-**Example.** 200 originals have been sent, which earned 20 repeats, and 6 are used. The provider starts failing 80% of calls. After about 13 more results, half of the last 20 have failed and the breaker opens. New requests are refused for 3 s, then one chat request tests the provider. It fails, so the breaker opens for 3 s more. Once the provider recovers, two tests succeed and traffic returns.
+**Example,** with the breaker switched on. 200 originals have been sent, which earned 20 repeats, and 6 are used. The provider starts failing 80% of calls. After about 13 more results, half of the last 20 have failed and the breaker opens. New requests are refused for 3 s, then one chat request tests the provider. It fails, so the breaker opens for 3 s more. Once the provider recovers, two tests succeed and traffic returns.
 
 ## 4. What the caller receives
 
@@ -444,8 +481,9 @@ Refusals are JSON with a machine-readable `reason`. Final refusals also carry `x
 | Run budget held by calls that are waiting or in progress | 429 `run_budget_reserved` | Yes | No |
 | Too many runs tracked | 503 `too_many_runs` | Yes | No |
 | Waiting line full | 503 `queue_full` | Yes | No |
-| Breaker open | 503 `circuit_open` | Yes | No |
-| Retry allowance used up | 503 `retry_limit` | No | No |
+| Breaker open (off by default) | 503 `circuit_open` | Yes | No |
+| Retry allowance used up, chat or batch | 503 `retry_limit` | No | No |
+| Retry allowance used up, agent | 503 `retry_limit` | Yes, after 5 s (a setting) | No |
 | Deadline passed while waiting | 504 `deadline` | No | No |
 | Deadline passed during the call | 504 `deadline` | No | No, the app chose the deadline |
 | Client left | Nothing, logged as `client_left` | - | **No** |
@@ -544,7 +582,10 @@ So 14.5 s is an estimate for the normal case, not a guarantee.
 
 **Is there room for chat?** Two requests a second at about 1.5 s each fill about 3 of the 7 places on average.
 
-**Does chat recover within 10 seconds after the bad period?** At most 3 s for the open breaker, plus two chat tests of about 2 s each, makes about 7 s. In the simulation below the breaker closed 1.8 to 7.3 s after the bad period.
+**Does chat recover within 10 seconds after the bad period?** Yes in the simulation, with the breaker off or on. Recovery is the time from the end of the bad period until chat is due that is answered on the app's first try, together with the four after it. These are not results of a real run.
+
+- **Breaker off, the default:** 0.03 / 0.44 / 2.19 s with seeds 100 to 159, and 0.01 / 0.44 / 4.11 s with seeds 200 to 259 (lowest / middle / highest).
+- **Only with the breaker switched on:** by hand, at most 3 s for the open breaker, plus two chat tests of about 2 s each, makes about 7 s. In the simulation with seeds 100 to 159 the breaker closed 1.8 to 7.3 s after the bad period, and chat recovered after 0.06 / 3.99 / 7.55 s. With seeds 200 to 259 it was 0.04 / 3.86 / 9.16 s.
 
 These are estimates. The tests decide.
 
@@ -597,12 +638,18 @@ Each decision package also has small tests with a hand-moved clock. The examples
 - One provider call may take 60 s in all, waiting and answer together. Slow models may need a higher value. It is a setting. A longer deadline, such as 300 s for batch, does not extend a single call.
 - AEGIS asks for answers that are not compressed, so they take more room on the way. If a provider compresses one anyway, the app gets it unchanged, the reservation is kept in full and a warning is logged.
 - Images inside a request count as text, so their estimate is far too high. Such a request can get 413 although the provider would accept it.
+- **The breaker is off by default, so AEGIS does not protect a failing provider much.** It sent about 6 times as many calls to it in the simulation: 126 against 21 (middle values). A provider that hangs, one that gets worse from extra calls, and apps that free their connection while they wait were not tested. The breaker may be worth switching on there.
+- **How often the simulation misses targets 1, 2, 6 and 8 with the defaults:** in 0 of 60 seeds from 100 to 159, and in 0 of 60 from 200 to 259. With the breaker on it was 14 and 13 of 60. These are not real runs.
+- **Some chat due just before the bad period fails with the provider's 500.** With the defaults this happened to 9 requests in 6 of 60 runs, and to 10 in 8 of 60. Target 2 does not count them, because they are not refused for lack of room.
+- **Fewer chat users get an answer from 70 to 100 s than without the limit on repeats:** 29.5 against 38, and 29 against 37.5 (middle values).
+- **An agent can hide repeats by beginning a turn again.** Counted as repeats, they bring the defaults from 7.0% to 8.2% (middle value), and to 8.9% in the worst of 120 runs.
+- **The simulation is not perfectly repeatable.** When two things happen at the same moment, chance decides their order. In 7 repeats of 60 seeds, 3 single runs differed slightly. No target and no stopped agent changed.
 - **The breaker needs traffic.** With fewer than 10 results in 60 s it never opens.
 - **If the provider hangs and every client leaves before a time limit, the breaker does not open,** because nothing counts as a failure.
-- **The breaker makes recovery slower in the simulation.** The simulated provider does not get worse from heavy retrying, so no test here can show the benefit of holding back.
-- **After the breaker closes, chat it had refused comes back almost together.** Agents and batch hold up to 4 of the 7 places by then. In 7 of 60 simulated runs chat waited so long after 100 s that its p95 in the counted part was over twice the unloaded value (target 1).
-- **Chat that is due just before the bad period can be refused.** In 8 of 60 simulated runs, requests due from 69.5 to 70 s ran into it. They count as outside the bad period (target 2).
-- **`retry_limit` is final, so it can end a healthy agent's run:** in 2 of 60 simulated runs, and in all 60 without the breaker.
+- **When switched on, the breaker makes recovery slower in the simulation.** The simulated provider does not get worse from heavy retrying, so no test here can show the benefit of holding back.
+- **After the breaker closes, chat it had refused comes back almost together.** Agents and batch hold up to 4 of the 7 places by then. With the breaker on, in 7 of 60 simulated runs chat waited so long after 100 s that its p95 in the counted part was over twice the unloaded value (target 1).
+- **Chat that is due just before the bad period can be refused.** With the breaker on, in 8 of 60 simulated runs, requests due from 69.5 to 70 s ran into it. They count as outside the bad period (target 2).
+- **A final `retry_limit` can end a healthy agent's run:** in 2 of 60 simulated runs with the breaker, and in all 60 without it. That is why it is temporary for agents. With `agent_retry_after` set to 0 it is final again.
 - **Where the values come from.** The maximum of 20 saved repeats, the 10 kept for chat, the longer `Retry-After` and the other new values were chosen with a rough model on seeds 100 to 159, before the trial. Seeds 1 to 3 were not used.
 - **An agent that begins a turn again under a new request ID counts as an original,** so it can hide repeats. The number is reported beside target 6.
 - A request refused with `safety_limit` is not remembered as unsent, because its body was never read. Its retry counts as a repeat.
@@ -637,3 +684,8 @@ Agreed on 2026-12-23.
 4. Retries sent by apps count towards the 10% limit when they are marked.
 5. Streaming requests are refused with a clear reason. This is decided again after Phase 4.
 6. The simulated provider charges tokens up front and returns the unused part.
+
+Agreed on 2026-12-26, after the simulations in section 3.7.
+
+7. The circuit breaker is off by default. It stays built, tested and available as a setting. The random extra on its `Retry-After` stays off too.
+8. `retry_limit` is temporary for agents, with a fixed `Retry-After` of 5 s, and final for chat and batch. A refused repeat stays a repeat.

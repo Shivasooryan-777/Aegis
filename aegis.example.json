@@ -42,10 +42,11 @@
     "most_saved": 20,
     "kept_for_chat": 10,
     "unsent_kept_for": "2m",
-    "most_unsent": 10000
+    "most_unsent": 10000,
+    "agent_retry_after": "5s"
   },
   "breaker": {
-    "on": true,
+    "on": false,
     "results": 20,
     "min_results": 10,
     "failure_percent": 50,
@@ -53,7 +54,8 @@
     "open_for": "3s",
     "tests_to_close": 2,
     "test_hand_over": "10s",
-    "time_for_tests": "3s"
+    "time_for_tests": "3s",
+    "retry_after_spread": "0s"
   },
   "queue_lengths": {
     "interactive": 50,

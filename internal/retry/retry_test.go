@@ -196,6 +196,19 @@ func TestWait(t *testing.T) {
 	}
 }
 
+func TestSpread(t *testing.T) {
+	for _, tt := range []struct {
+		most   time.Duration
+		random float64
+		want   time.Duration
+	}{{0, 0.999, 0}, {3 * time.Second, 0, 0}, {3 * time.Second, 0.249, 0}, {3 * time.Second, 0.25, time.Second},
+		{3 * time.Second, 0.5, 2 * time.Second}, {3 * time.Second, 0.75, 3 * time.Second}, {3 * time.Second, 0.999999, 3 * time.Second}} {
+		if got := Spread(tt.most, tt.random); got != tt.want {
+			t.Errorf("%+v: got %v", tt, got)
+		}
+	}
+}
+
 func newUnsent(t *testing.T, most int) (*Unsent, *clock) {
 	t.Helper()
 	c := newClock()

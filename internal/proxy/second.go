@@ -5,6 +5,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Shivasooryan-777/Aegis/internal/config"
 	"github.com/Shivasooryan-777/Aegis/internal/retry"
 )
 
@@ -41,8 +42,7 @@ func (s *Server) forward(r *http.Request, body []byte, res *result) (*answer, *r
 			if !s.queue.BreakerClosed() {
 				return nil, s.circuitOpen()
 			}
-			return nil, &refusal{status: http.StatusServiceUnavailable, reason: reasonRetryLimit,
-				message: "this is a retry, and retries have used up their share of the traffic"}
+			return nil, s.retryLimit(res.request.Priority)
 		}
 	}
 	got, no := s.waitAndCall(r, body, res, s.queue.AdmitBefore, func() {})
@@ -174,9 +174,26 @@ func (s *Server) isStopping() bool {
 	}
 }
 
+// retryLimit is final for chat and batch. An agent may be told to come back
+// instead: it would lose its whole run over one call, and the allowance fills up
+// again. Its next try is still a repeat and has to be paid for.
+func (s *Server) retryLimit(p config.Priority) *refusal {
+	no := &refusal{status: http.StatusServiceUnavailable, reason: reasonRetryLimit,
+		message: "this is a retry, and retries have used up their share of the traffic"}
+	if p == config.Agent {
+		no.after = time.Duration(s.cfg.RepeatLimit.AgentRetryAfter)
+		no.retry = no.after > 0
+	}
+	return no
+}
+
 func (s *Server) circuitOpen() *refusal {
+	after := s.queue.AfterBreaker()
+	if most := time.Duration(s.cfg.Breaker.RetryAfterSpread); most > 0 {
+		after += retry.Spread(most, s.random())
+	}
 	return &refusal{status: http.StatusServiceUnavailable, reason: reasonCircuitOpen,
-		message: "the provider is failing; AEGIS is waiting for it to recover", retry: true, after: s.queue.AfterBreaker()}
+		message: "the provider is failing; AEGIS is waiting for it to recover", retry: true, after: after}
 }
 
 // health is what a call says about the provider.
