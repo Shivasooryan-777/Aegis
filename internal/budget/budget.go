@@ -78,6 +78,15 @@ func (s Settings) LongestDebt() time.Duration {
 	return time.Duration(min(float64(s.deepest())/perMinute*float64(time.Minute), math.MaxInt64/2))
 }
 
+// TokenTank describes the token tank for the log: its size, what flows in every
+// minute and the lowest level it can reach. All are 0 without a token budget.
+func (s Settings) TokenTank() (size int, perMinute float64, floor int64) {
+	if s.TokensPerMinute == 0 {
+		return 0, 0, 0
+	}
+	return Size(s.TokenStock, s.MarginPercent), float64(s.TokensPerMinute) * float64(100-s.MarginPercent) / 100, -s.deepest()
+}
+
 // Size is the most of a stock that AEGIS uses.
 func Size(stock, marginPercent int) int { return stock * (100 - marginPercent) / 100 }
 
