@@ -7,23 +7,24 @@ import (
 
 var getSystemPowerStatus = syscall.NewLazyDLL("kernel32.dll").NewProc("GetSystemPowerStatus")
 
-// pluggedIn asks Windows directly whether the laptop runs on mains power. It
-// starts no other program, so asking every second does not disturb a run.
-func pluggedIn() string {
+// readPower asks Windows directly about the power supply. It starts no other
+// program, so asking every second does not disturb a run.
+func readPower() Power {
 	var status struct {
 		ACLine, Battery, Percent, Saver byte
 		Life, FullLife                  uint32
 	}
 	if ok, _, _ := getSystemPowerStatus.Call(uintptr(unsafe.Pointer(&status))); ok == 0 {
-		return "unknown"
+		return Power{PluggedIn: "unknown"}
 	}
+	p := Power{PluggedIn: "unknown", Charge: int(status.Percent), Saver: status.Saver == 1}
 	switch status.ACLine {
 	case 0:
-		return "no"
+		p.PluggedIn = "no"
 	case 1:
-		return "yes"
+		p.PluggedIn = "yes"
 	}
-	return "unknown"
+	return p
 }
 
 // ownUse returns this program's peak memory in MB and its CPU time in seconds.

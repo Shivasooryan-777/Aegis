@@ -10,7 +10,27 @@ import (
 // needsPower tells whether a run's results are only used if the laptop was
 // plugged in. On battery Windows may slow the processor down. A trial may run
 // on battery, with a warning, and its result file says so.
-func needsPower(purpose string) bool { return purpose == "baseline" || purpose == "comparison" }
+func needsPower(purpose string) bool {
+	return purpose == "baseline" || purpose == "comparison" || purpose == "delay"
+}
+
+// Power is what Windows says about the power supply.
+type Power struct {
+	PluggedIn string `json:"plugged_in"` // yes, no or unknown
+	Charge    int    `json:"charge_percent"`
+	Saver     bool   `json:"battery_saver"`
+}
+
+// forRun is "yes" only if nothing should slow the laptop down. Windows can
+// switch battery saver on while the laptop is plugged in.
+func (p Power) forRun() string {
+	if p.PluggedIn == "yes" && p.Saver {
+		return "yes, but battery saver is on"
+	}
+	return p.PluggedIn
+}
+
+func pluggedIn() string { return readPower().forRun() }
 
 func checkPower(purpose, power string, out io.Writer) error {
 	if power == "yes" {

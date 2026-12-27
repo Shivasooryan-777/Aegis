@@ -1,0 +1,8 @@
+{
+  "tokens_per_minute": 60000000,
+  "token_stock": 2000000,
+  "run_budget": { "max_tokens": 100000000 },
+  "run_rules": [
+    { "tenant": "agents", "run_id_starts_with": "agent-over-budget", "max_calls": 30 }
+  ]
+}

@@ -24,7 +24,7 @@ import (
 type options struct {
 	scenario string
 	seed     uint64
-	purpose  string // trial, full-trial, tuning, baseline or comparison
+	purpose  string // trial, full-trial, tuning, baseline, comparison, delay or delay-trial
 	traffic  string // all or chat
 	provider string
 	target   string
@@ -32,6 +32,9 @@ type options struct {
 	note     string
 	out      string
 	plan     bool
+	power    bool
+	part     string  // of the delay test
+	seconds  float64 // that a part of the delay test sends
 }
 
 // Result is one result file. It holds no computer name, user name, path,
@@ -89,7 +92,7 @@ func start(ctx context.Context, args []string, out io.Writer, power func() strin
 	f := flag.NewFlagSet("loadgen", flag.ContinueOnError)
 	f.StringVar(&o.scenario, "scenario", "scenarios/main.json", "scenario file")
 	f.Uint64Var(&o.seed, "seed", 101, "seed for the traffic and the provider's faults")
-	f.StringVar(&o.purpose, "purpose", "trial", "trial (10 seconds), full-trial (the whole frozen scenario), tuning, baseline or comparison")
+	f.StringVar(&o.purpose, "purpose", "trial", "trial (10 seconds), full-trial (the whole frozen scenario), tuning, baseline, comparison, delay (target 7) or delay-trial")
 	f.StringVar(&o.traffic, "traffic", "all", "all or chat")
 	f.StringVar(&o.provider, "provider", "http://127.0.0.1:8090", "the simulated provider")
 	f.StringVar(&o.target, "target", "", "where to send traffic; empty means straight to the provider")
@@ -97,8 +100,14 @@ func start(ctx context.Context, args []string, out io.Writer, power func() strin
 	f.StringVar(&o.note, "note", "", "a remark for the result file")
 	f.StringVar(&o.out, "out", "results/runs", "folder for result files")
 	f.BoolVar(&o.plan, "plan", false, "print the planned tokens and send nothing")
+	f.BoolVar(&o.power, "power", false, "print the state of the power supply and send nothing")
+	f.StringVar(&o.part, "part", "", "for the delay test: short, long or large")
+	f.Float64Var(&o.seconds, "seconds", delayLongest, "for the delay test: how long to send")
 	if err := f.Parse(args); err != nil {
 		return err
+	}
+	if o.power {
+		return json.NewEncoder(out).Encode(readPower())
 	}
 	s, hash, err := loadScenario(o.scenario)
 	if err != nil {
@@ -116,6 +125,14 @@ func start(ctx context.Context, args []string, out io.Writer, power func() strin
 	if err := checkPower(o.purpose, power(), out); err != nil {
 		return err
 	}
+	if o.isDelay() {
+		r, err := measureDelay(ctx, o, s, power, hiresclock.Now)
+		if err != nil {
+			return err
+		}
+		r.print(out)
+		return save(out, o.out, r.Purpose+"-"+r.Part, r)
+	}
 	if o.purpose == "trial" {
 		s = s.shorten(10)
 	}
@@ -123,14 +140,11 @@ func start(ctx context.Context, args []string, out io.Writer, power func() strin
 	if err != nil {
 		return err
 	}
-	name, err := save(o.out, r)
-	if err != nil {
-		return err
-	}
 	r.print(out)
-	fmt.Fprintln(out, "\nsaved as", name)
-	return nil
+	return save(out, o.out, fmt.Sprintf("%s-%s-seed%d", r.Purpose, r.Traffic, r.Seed), r)
 }
+
+func (o *options) isDelay() bool { return o.purpose == "delay" || o.purpose == "delay-trial" }
 
 func (o *options) check() error {
 	if o.target == "" {
@@ -140,9 +154,9 @@ func (o *options) check() error {
 		return errors.New("-laptop is needed, for the result file")
 	}
 	switch o.purpose {
-	case "trial", "full-trial", "tuning", "baseline", "comparison":
+	case "trial", "full-trial", "tuning", "baseline", "comparison", "delay", "delay-trial":
 	default:
-		return errors.New("-purpose must be trial, full-trial, tuning, baseline or comparison")
+		return errors.New("-purpose must be trial, full-trial, tuning, baseline, comparison, delay or delay-trial")
 	}
 	if o.traffic != "all" && o.traffic != "chat" {
 		return errors.New("-traffic must be all or chat")
@@ -167,7 +181,7 @@ func (s Scenario) shorten(length float64) Scenario {
 }
 
 func measureRun(ctx context.Context, o options, s Scenario, hash string, power func() string) (*Result, error) {
-	p := provider{address: o.provider, client: &http.Client{Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true}, Timeout: 10 * time.Second}}
+	p := newProviderClient(o.provider)
 	settings, err := p.checkSettings(ctx, s.Provider)
 	if err != nil {
 		return nil, err
@@ -247,22 +261,27 @@ func (r *Result) judge(stopped error, totals Totals, seed uint64, started int64)
 	r.Valid = len(r.Problems) == 0
 }
 
-func save(folder string, r *Result) (string, error) {
-	data, err := json.MarshalIndent(r, "", " ")
+// save writes a result file and says how it is called.
+func save(out io.Writer, folder, title string, result any) error {
+	data, err := json.MarshalIndent(result, "", " ")
 	if err != nil {
-		return "", err
+		return err
 	}
 	if err := os.MkdirAll(folder, 0o755); err != nil {
-		return "", err
+		return err
 	}
-	name := fmt.Sprintf("%s-%s-%s-seed%d.json", time.Now().UTC().Format("20060102-150405"), r.Purpose, r.Traffic, r.Seed)
+	name := fmt.Sprintf("%s-%s.json", time.Now().UTC().Format("20060102-150405"), title)
 	// O_EXCL refuses to overwrite an earlier result.
 	file, err := os.OpenFile(filepath.Join(folder, name), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 	if err != nil {
-		return "", err
+		return err
 	}
 	_, err = file.Write(append(data, '\n'))
-	return name, errors.Join(err, file.Close())
+	if err := errors.Join(err, file.Close()); err != nil {
+		return err
+	}
+	fmt.Fprintln(out, "\nsaved as", name)
+	return nil
 }
 
 func (r *Result) print(w io.Writer) {

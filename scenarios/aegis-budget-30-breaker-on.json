@@ -1,0 +1,6 @@
+{
+  "breaker": { "on": true },
+  "run_rules": [
+    { "tenant": "agents", "run_id_starts_with": "agent-over-budget", "max_calls": 30 }
+  ]
+}

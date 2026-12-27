@@ -177,6 +177,10 @@ type provider struct {
 	client  *http.Client
 }
 
+func newProviderClient(address string) provider {
+	return provider{address: address, client: &http.Client{Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true}, Timeout: 10 * time.Second}}
+}
+
 func (p provider) ask(ctx context.Context, method, path string, into any) error {
 	req, err := http.NewRequestWithContext(ctx, method, p.address+path, nil)
 	if err != nil {
