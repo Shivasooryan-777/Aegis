@@ -1,0 +1,2488 @@
+{
+ "purpose": "comparison",
+ "traffic": "all",
+ "through": "AEGIS",
+ "note": "comparison: seed2-with",
+ "seed": 2,
+ "started": "2026-12-27 14:15:30 UTC",
+ "valid": true,
+ "problems": [],
+ "scenario_sha256": "86dd5ab91258a3bc852a7021aaef92c00506010020677509cc839628633f6715",
+ "scenario": {
+  "name": "main",
+  "length_s": 120,
+  "stop_sending_s": 115,
+  "count_chat_before_s": 105,
+  "bad_report_from_s": 70,
+  "bad_report_to_s": 100,
+  "provider": {
+   "answer-max": "150",
+   "answer-min": "50",
+   "bad-length": "20s",
+   "bad-rate": "0.8",
+   "bad-start": "1m10s",
+   "bytes-per-token": "4",
+   "error-rate": "0",
+   "first-delay": "500ms",
+   "full-speed": "7",
+   "max-body-bytes": "2097152",
+   "max-in-progress": "64",
+   "max-records": "10000",
+   "random-429-rate": "0",
+   "request-stock": "10",
+   "requests-per-minute": "0",
+   "slow-factor": "3",
+   "slow-rate": "0",
+   "token-stock": "10000",
+   "tokens-per-minute": "120000",
+   "tokens-per-second": "100"
+  },
+  "retry": {
+   "max_retries": 2,
+   "first_wait_s": 0.5,
+   "longest_wait_s": 8,
+   "jitter": 0.25
+  },
+  "after_final_failure": {
+   "chat": "gives up",
+   "batch": "moves on to its next item",
+   "agent": "waits, then tries the same turn again",
+   "agent_told_not_to_retry": "ends its run"
+  },
+  "chat": {
+   "connections": 17,
+   "per_second": 2,
+   "input_tokens": [
+    200,
+    400
+   ],
+   "output_tokens": [
+    50,
+    150
+   ],
+   "max_tokens": 200,
+   "no_max_tokens_share": 0.2,
+   "leave_share": 0.1,
+   "leave_after_s": [
+    0.3,
+    1.3
+   ]
+  },
+  "batch": {
+   "workers": 26,
+   "input_tokens": [
+    720,
+    880
+   ],
+   "output_tokens": 400,
+   "leave_share": 0.05,
+   "leave_after_s": [
+    0.5,
+    4
+   ],
+   "pause_after_failure_s": 0
+  },
+  "agents": [
+   {
+    "name": "agent-loop",
+    "calls": "same",
+    "at_once": 1,
+    "max_turns": 60,
+    "call_budget": 0,
+    "start_tokens": 300,
+    "grow_tokens": 46,
+    "output_tokens": [
+     30,
+     80
+    ],
+    "max_tokens": 100,
+    "pause_s": 1,
+    "wait_after_failure_s": 2
+   },
+   {
+    "name": "agent-over-budget",
+    "calls": "different",
+    "at_once": 4,
+    "max_turns": 60,
+    "call_budget": 30,
+    "start_tokens": 300,
+    "grow_tokens": 0,
+    "output_tokens": [
+     30,
+     80
+    ],
+    "max_tokens": 100,
+    "pause_s": 1,
+    "wait_after_failure_s": 2
+   },
+   {
+    "name": "agent-healthy-repeats",
+    "calls": "four then new",
+    "at_once": 1,
+    "max_turns": 60,
+    "call_budget": 0,
+    "start_tokens": 300,
+    "grow_tokens": 46,
+    "output_tokens": [
+     30,
+     80
+    ],
+    "max_tokens": 100,
+    "pause_s": 3.15,
+    "wait_after_failure_s": 2
+   },
+   {
+    "name": "agent-healthy-varies",
+    "calls": "different",
+    "at_once": 1,
+    "max_turns": 60,
+    "call_budget": 0,
+    "start_tokens": 300,
+    "grow_tokens": 46,
+    "output_tokens": [
+     30,
+     80
+    ],
+    "max_tokens": 100,
+    "pause_s": 3.15,
+    "wait_after_failure_s": 2
+   }
+  ]
+ },
+ "provider_settings": {
+  "answer-max": "150",
+  "answer-min": "50",
+  "bad-length": "20s",
+  "bad-rate": "0.8",
+  "bad-start": "1m10s",
+  "bytes-per-token": "4",
+  "error-rate": "0",
+  "first-delay": "500ms",
+  "full-speed": "7",
+  "max-body-bytes": "2097152",
+  "max-in-progress": "64",
+  "max-records": "10000",
+  "random-429-rate": "0",
+  "request-stock": "10",
+  "requests-per-minute": "0",
+  "seed": "1",
+  "slow-factor": "3",
+  "slow-rate": "0",
+  "time-limit": "4m0s",
+  "token-stock": "10000",
+  "tokens-per-minute": "120000",
+  "tokens-per-second": "100"
+ },
+ "go": "go1.27.5",
+ "system": "windows/amd64",
+ "laptop": "Asus TUF A15",
+ "plugged_in": "yes",
+ "plugged_in_during_run": "yes",
+ "attempts": 509,
+ "attempts_sent": 509,
+ "attempts_counted_by_provider": 431,
+ "provider_outcomes": {
+  "cancelled": 16,
+  "failed": 88,
+  "finished": 327
+ },
+ "refusal_reasons": {
+  "failed": 70,
+  "loop_detected": 1,
+  "retry_limit": 63,
+  "run_budget": 2,
+  "run_budget_reserved": 2
+ },
+ "refusal_reasons_by_kind": {
+  "agent-healthy-repeats": {
+   "failed": 3,
+   "retry_limit": 6
+  },
+  "agent-healthy-varies": {
+   "failed": 2,
+   "retry_limit": 4
+  },
+  "agent-loop": {
+   "loop_detected": 1
+  },
+  "agent-over-budget": {
+   "run_budget": 2,
+   "run_budget_reserved": 2
+  },
+  "batch": {
+   "failed": 35,
+   "retry_limit": 35
+  },
+  "chat": {
+   "failed": 30,
+   "retry_limit": 18
+  }
+ },
+ "request_ends": {
+  "agent-healthy-repeats": {
+   "answered": 13,
+   "refused": 3
+  },
+  "agent-healthy-varies": {
+   "answered": 15,
+   "refused": 2
+  },
+  "agent-loop": {
+   "answered": 5,
+   "refused": 1
+  },
+  "agent-over-budget": {
+   "answered": 30,
+   "refused": 2
+  },
+  "batch": {
+   "answered": 74,
+   "left": 8,
+   "refused": 35,
+   "unfinished": 22
+  },
+  "chat": {
+   "answered": 190,
+   "failed": 2,
+   "left": 14,
+   "refused": 18
+  }
+ },
+ "most_connections_open": 43,
+ "most_attempts_at_once": 43,
+ "most_in_progress_at_provider": 7,
+ "provider_safety_cap_hits": 0,
+ "provider_records_dropped": 0,
+ "loadgen_peak_memory_mb": 18.12890625,
+ "loadgen_cpu_s": 0.296875,
+ "latest_chat_start_s": 0.002,
+ "measures": {
+  "chat": {
+   "requests": 157,
+   "answered": 148,
+   "refused": 0,
+   "failed": 1,
+   "unfinished": 0,
+   "left": 8,
+   "p95_answered_s": 3.087,
+   "p95_all_s": 3.151,
+   "median_answered_s": 1.843
+  },
+  "chat_bad_period": {
+   "requests": 52,
+   "answered": 28,
+   "refused": 18,
+   "failed": 1,
+   "unfinished": 0,
+   "left": 5,
+   "p95_answered_s": 3.677,
+   "p95_all_s": "no answer",
+   "median_answered_s": 1.623
+  },
+  "chat_late": {
+   "requests": 15,
+   "answered": 14,
+   "refused": 0,
+   "failed": 0,
+   "unfinished": 0,
+   "left": 1,
+   "p95_answered_s": 1.94,
+   "p95_all_s": 1.94,
+   "median_answered_s": 1.442
+  },
+  "chat_recovery_s": 0.972,
+  "chat_recovery_first_try_s": 0.972,
+  "chat_recovery_first_try_with_second_try_by_aegis": 0,
+  "chat_refusals_by_aegis": {
+   "circuit_open_70_100_s": 0,
+   "circuit_open_outside": 0,
+   "retry_limit_70_100_s": 18,
+   "retry_limit_outside": 0
+  },
+  "repeats": {
+   "originals": 403,
+   "repeats": 28,
+   "percent": 6.9,
+   "repeats_by_aegis": 18
+  },
+  "repeats_70_100_s": {
+   "originals": 116,
+   "repeats": 28,
+   "percent": 24.1,
+   "repeats_by_aegis": 18
+  },
+  "repeated_agent_turns": 5,
+  "agents": [
+   {
+    "name": "agent-loop",
+    "arrivals": 5,
+    "accepted": 5,
+    "tokens": 2187,
+    "calls_over_budget": 0,
+    "requests_after_5_identical_calls": 0,
+    "last_turn": 5,
+    "ended": "told not to retry at turn 6"
+   },
+   {
+    "name": "agent-over-budget",
+    "arrivals": 30,
+    "accepted": 30,
+    "tokens": 10549,
+    "call_budget": 30,
+    "calls_over_budget": 0,
+    "requests_after_5_identical_calls": 0,
+    "last_turn": 30,
+    "ended": "told not to retry at turn 32"
+   },
+   {
+    "name": "agent-healthy-repeats",
+    "arrivals": 17,
+    "accepted": 17,
+    "tokens": 8148,
+    "calls_over_budget": 0,
+    "requests_after_5_identical_calls": 0,
+    "last_turn": 13
+   },
+   {
+    "name": "agent-healthy-varies",
+    "arrivals": 18,
+    "accepted": 18,
+    "tokens": 10111,
+    "calls_over_budget": 0,
+    "requests_after_5_identical_calls": 0,
+    "last_turn": 15
+   }
+  ],
+  "batch": {
+   "finished": 54,
+   "tokens": 64778,
+   "leftover_room_tokens": 86470,
+   "percent_of_leftover": 74.9,
+   "longest_gap_s": 5.603
+  },
+  "clients_that_left": {
+   "left_during_a_call": {
+    "chat": 12
+   },
+   "shortest_ms": 0.54,
+   "longest_ms": 1.21,
+   "median_ms": 0.8,
+   "over_1_s": 0,
+   "left_in_line": 10,
+   "left_in_line_but_reached_the_provider": 0,
+   "left_between_tries": 0
+  }
+ },
+ "chat_requests": [
+  {
+   "id": "chat-0001",
+   "scheduled_s": 0.2633393123968729,
+   "seconds": 1.433874287603127,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0003",
+   "scheduled_s": 1.5102568742040274,
+   "seconds": 1.3934714257959726,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0004",
+   "scheduled_s": 1.5368359255567545,
+   "seconds": 1.7312323744432454,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0002",
+   "scheduled_s": 1.2908648492877073,
+   "seconds": 2.0024636507122926,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0005",
+   "scheduled_s": 1.59391584363472,
+   "seconds": 2.35127895636528,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0007",
+   "scheduled_s": 1.815573458090705,
+   "seconds": 2.609428241909295,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0006",
+   "scheduled_s": 1.6253508220214563,
+   "seconds": 3.5444752779785436,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": true
+  },
+  {
+   "id": "chat-0008",
+   "scheduled_s": 2.6878308216400293,
+   "seconds": 2.9191795783599708,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0010",
+   "scheduled_s": 3.8390303662083713,
+   "seconds": 1.8783216337916286,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0011",
+   "scheduled_s": 4.185362037833759,
+   "seconds": 1.760964562166241,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0012",
+   "scheduled_s": 4.308414102982758,
+   "seconds": 1.7275900970172415,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0009",
+   "scheduled_s": 2.750061305442326,
+   "seconds": 3.3359466945576735,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0016",
+   "scheduled_s": 5.386002403823564,
+   "seconds": 0.8754373961764355,
+   "end": "left",
+   "status": 0,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0013",
+   "scheduled_s": 4.350878717575177,
+   "seconds": 2.065680182424823,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0014",
+   "scheduled_s": 5.039429925772728,
+   "seconds": 2.0988428742272722,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0017",
+   "scheduled_s": 6.433956942429182,
+   "seconds": 1.2522371575708178,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0015",
+   "scheduled_s": 5.04983882780778,
+   "seconds": 2.6976798721922197,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0018",
+   "scheduled_s": 6.6626392993960755,
+   "seconds": 2.285210300603924,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0019",
+   "scheduled_s": 6.975432367585579,
+   "seconds": 2.0528154324144214,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0020",
+   "scheduled_s": 7.996764552053138,
+   "seconds": 1.7127876479468611,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": true
+  },
+  {
+   "id": "chat-0021",
+   "scheduled_s": 8.30901432295616,
+   "seconds": 1.8088257770438396,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0023",
+   "scheduled_s": 8.866933192831695,
+   "seconds": 1.6628423071683045,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0022",
+   "scheduled_s": 8.315160850082018,
+   "seconds": 2.214655249917982,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0024",
+   "scheduled_s": 10.050172815285512,
+   "seconds": 1.8792373847144876,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0026",
+   "scheduled_s": 11.294801298537124,
+   "seconds": 1.2534577014628763,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0025",
+   "scheduled_s": 11.17344624694398,
+   "seconds": 1.9515950530560193,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0027",
+   "scheduled_s": 12.604691307659524,
+   "seconds": 1.252474392340476,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": true
+  },
+  {
+   "id": "chat-0028",
+   "scheduled_s": 13.170904126616168,
+   "seconds": 1.3728970733838324,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0029",
+   "scheduled_s": 13.27948071857957,
+   "seconds": 1.4921027814204297,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0030",
+   "scheduled_s": 13.654564247450706,
+   "seconds": 1.7443483525492933,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": true
+  },
+  {
+   "id": "chat-0031",
+   "scheduled_s": 14.022071223635724,
+   "seconds": 2.3928449763642767,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0033",
+   "scheduled_s": 15.836997665255312,
+   "seconds": 1.074228734744688,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0032",
+   "scheduled_s": 15.549408125080506,
+   "seconds": 1.843298574919496,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0034",
+   "scheduled_s": 16.13791255048589,
+   "seconds": 1.6089147495141098,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0035",
+   "scheduled_s": 17.090591466732466,
+   "seconds": 1.2726697332675343,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0039",
+   "scheduled_s": 19.338699926834014,
+   "seconds": 0.46973127316598706,
+   "end": "left",
+   "status": 0,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0036",
+   "scheduled_s": 18.39391102783541,
+   "seconds": 1.7538496721645878,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0038",
+   "scheduled_s": 19.000359665235585,
+   "seconds": 1.2832735347644153,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0037",
+   "scheduled_s": 18.419434572440128,
+   "seconds": 1.9729863275598731,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0040",
+   "scheduled_s": 22.07375865896273,
+   "seconds": 1.8239126410372677,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0041",
+   "scheduled_s": 22.51973305152493,
+   "seconds": 1.7730870484750696,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0042",
+   "scheduled_s": 22.89702378301264,
+   "seconds": 1.63249231698736,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0044",
+   "scheduled_s": 24.03763385681649,
+   "seconds": 1.0610876431835088,
+   "end": "left",
+   "status": 0,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0043",
+   "scheduled_s": 23.553626200898805,
+   "seconds": 1.855674099101197,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": true
+  },
+  {
+   "id": "chat-0046",
+   "scheduled_s": 25.253070425849614,
+   "seconds": 1.1739738741503842,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0045",
+   "scheduled_s": 25.17262097343825,
+   "seconds": 1.5730207265617508,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": true
+  },
+  {
+   "id": "chat-0047",
+   "scheduled_s": 25.865968332514583,
+   "seconds": 1.5033060674854148,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0048",
+   "scheduled_s": 26.467487469654962,
+   "seconds": 1.6331706303450382,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0049",
+   "scheduled_s": 26.623121220627954,
+   "seconds": 1.483552879372045,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0050",
+   "scheduled_s": 26.682987790474208,
+   "seconds": 1.6598381095257935,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0051",
+   "scheduled_s": 26.936600404913175,
+   "seconds": 1.934053995086824,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0054",
+   "scheduled_s": 27.196407139763476,
+   "seconds": 2.191936060236525,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": true
+  },
+  {
+   "id": "chat-0053",
+   "scheduled_s": 27.189898092336183,
+   "seconds": 2.2822728076638157,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0052",
+   "scheduled_s": 27.023893127273706,
+   "seconds": 2.540850972726293,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0055",
+   "scheduled_s": 27.3882831995089,
+   "seconds": 2.5055482004910985,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0056",
+   "scheduled_s": 27.83273025323304,
+   "seconds": 2.2595362467669595,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0059",
+   "scheduled_s": 28.36503586722549,
+   "seconds": 2.6380118327745095,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0058",
+   "scheduled_s": 28.245319156846797,
+   "seconds": 2.7848162431532018,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": true
+  },
+  {
+   "id": "chat-0061",
+   "scheduled_s": 28.881579855340334,
+   "seconds": 2.243746144659667,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": true
+  },
+  {
+   "id": "chat-0057",
+   "scheduled_s": 28.106281425650046,
+   "seconds": 3.0281865743499523,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": true
+  },
+  {
+   "id": "chat-0060",
+   "scheduled_s": 28.869044162540234,
+   "seconds": 2.5370647374597652,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0062",
+   "scheduled_s": 29.084891863628,
+   "seconds": 2.5084188363720017,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": true
+  },
+  {
+   "id": "chat-0063",
+   "scheduled_s": 29.68618131473411,
+   "seconds": 2.8307219852658925,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0064",
+   "scheduled_s": 29.963345573751653,
+   "seconds": 2.591497926248344,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0065",
+   "scheduled_s": 30.734457260043495,
+   "seconds": 1.9125495399565047,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0066",
+   "scheduled_s": 30.77908751133747,
+   "seconds": 2.0771000886625295,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": true
+  },
+  {
+   "id": "chat-0067",
+   "scheduled_s": 32.27967069204138,
+   "seconds": 1.7584825079586253,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0068",
+   "scheduled_s": 32.61684997241428,
+   "seconds": 1.5987373275857237,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0070",
+   "scheduled_s": 33.971431272572474,
+   "seconds": 1.298713927427528,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0069",
+   "scheduled_s": 33.84464517492576,
+   "seconds": 1.8922877250742403,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0071",
+   "scheduled_s": 34.419877713247324,
+   "seconds": 1.3741477867526726,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0072",
+   "scheduled_s": 34.4519620528119,
+   "seconds": 1.895665447188101,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0074",
+   "scheduled_s": 35.4151561453893,
+   "seconds": 1.4934961546107033,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0073",
+   "scheduled_s": 34.62612976200264,
+   "seconds": 2.5848393379973587,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0075",
+   "scheduled_s": 36.69061578556794,
+   "seconds": 1.8919214144320549,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0078",
+   "scheduled_s": 39.527212019972524,
+   "seconds": 0.34283088002747775,
+   "end": "left",
+   "status": 0,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0077",
+   "scheduled_s": 39.29836454045884,
+   "seconds": 1.612182759541156,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0076",
+   "scheduled_s": 39.18172488539356,
+   "seconds": 1.7323879146064414,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0079",
+   "scheduled_s": 39.57276803108884,
+   "seconds": 1.349075068911155,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0080",
+   "scheduled_s": 39.57917945816332,
+   "seconds": 2.2921990418366818,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0081",
+   "scheduled_s": 40.947311394238895,
+   "seconds": 1.313383305761107,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": true
+  },
+  {
+   "id": "chat-0083",
+   "scheduled_s": 41.690136846780874,
+   "seconds": 0.9839913532191247,
+   "end": "left",
+   "status": 0,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0082",
+   "scheduled_s": 41.33114871382672,
+   "seconds": 1.8538803861732802,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0084",
+   "scheduled_s": 42.36795173461003,
+   "seconds": 1.9423294653899674,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0085",
+   "scheduled_s": 43.15455140906654,
+   "seconds": 1.5536418909334557,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": true
+  },
+  {
+   "id": "chat-0086",
+   "scheduled_s": 43.689628515982236,
+   "seconds": 1.1931967840177649,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0088",
+   "scheduled_s": 43.888904854227924,
+   "seconds": 1.5526326457720785,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0087",
+   "scheduled_s": 43.778321866270716,
+   "seconds": 1.914231033729287,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0090",
+   "scheduled_s": 44.17217522049459,
+   "seconds": 1.7981163795054158,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": true
+  },
+  {
+   "id": "chat-0091",
+   "scheduled_s": 44.19734203938713,
+   "seconds": 1.9464693606128662,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0089",
+   "scheduled_s": 43.99284583063469,
+   "seconds": 2.430780769365306,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0093",
+   "scheduled_s": 44.93709733519237,
+   "seconds": 1.6361462648076284,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0094",
+   "scheduled_s": 45.396719909757515,
+   "seconds": 1.366700190242483,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": true
+  },
+  {
+   "id": "chat-0092",
+   "scheduled_s": 44.3574464955049,
+   "seconds": 2.9063127044951003,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0095",
+   "scheduled_s": 46.920350556696555,
+   "seconds": 1.1236101433034449,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0096",
+   "scheduled_s": 47.414584359341184,
+   "seconds": 1.2027066406588176,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0097",
+   "scheduled_s": 47.679462484890955,
+   "seconds": 1.5825315151090464,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0098",
+   "scheduled_s": 47.91798738081966,
+   "seconds": 1.869550319180341,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0100",
+   "scheduled_s": 49.44990456466313,
+   "seconds": 1.162131735336871,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0099",
+   "scheduled_s": 49.09231418529619,
+   "seconds": 1.7527711147038119,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0101",
+   "scheduled_s": 49.78920674371662,
+   "seconds": 1.8522943562833802,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": true
+  },
+  {
+   "id": "chat-0102",
+   "scheduled_s": 51.21205426647625,
+   "seconds": 1.4740377335237511,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0103",
+   "scheduled_s": 51.694335170382935,
+   "seconds": 1.4321520296170647,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": true
+  },
+  {
+   "id": "chat-0104",
+   "scheduled_s": 51.987429750257846,
+   "seconds": 1.1415016497421533,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": true
+  },
+  {
+   "id": "chat-0105",
+   "scheduled_s": 53.52098775121396,
+   "seconds": 1.2726821487860391,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0106",
+   "scheduled_s": 53.65230476933229,
+   "seconds": 1.8226617306677113,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0107",
+   "scheduled_s": 54.04994745863459,
+   "seconds": 1.8028643413654066,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0109",
+   "scheduled_s": 54.691071105405896,
+   "seconds": 1.713131794594105,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0110",
+   "scheduled_s": 54.779958115546265,
+   "seconds": 1.8165095844537333,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0108",
+   "scheduled_s": 54.2012825852739,
+   "seconds": 2.5633871147260976,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": true
+  },
+  {
+   "id": "chat-0111",
+   "scheduled_s": 55.188789091112675,
+   "seconds": 2.2158223088873257,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0112",
+   "scheduled_s": 55.541769403616016,
+   "seconds": 1.9642743963839848,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0114",
+   "scheduled_s": 56.55164155260086,
+   "seconds": 1.2649740473991358,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0113",
+   "scheduled_s": 56.40181266628747,
+   "seconds": 1.696391133712531,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0118",
+   "scheduled_s": 57.86939493577046,
+   "seconds": 0.4235264642295391,
+   "end": "left",
+   "status": 0,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0115",
+   "scheduled_s": 56.56306517074736,
+   "seconds": 2.3281694292526396,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0116",
+   "scheduled_s": 57.54376398852227,
+   "seconds": 1.8336822114777291,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0117",
+   "scheduled_s": 57.64622989657085,
+   "seconds": 2.023821903429152,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": true
+  },
+  {
+   "id": "chat-0119",
+   "scheduled_s": 59.115897268411906,
+   "seconds": 1.6221295315880937,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0121",
+   "scheduled_s": 61.28501929916221,
+   "seconds": 0.5153668008377892,
+   "end": "left",
+   "status": 0,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0120",
+   "scheduled_s": 60.38896247129407,
+   "seconds": 1.673313828705929,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0122",
+   "scheduled_s": 61.37750433923362,
+   "seconds": 1.3123577607663819,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0123",
+   "scheduled_s": 61.399904180086416,
+   "seconds": 1.602363519913581,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0125",
+   "scheduled_s": 62.2670356883491,
+   "seconds": 1.4245857116509058,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0124",
+   "scheduled_s": 61.91536602894876,
+   "seconds": 2.01284157105124,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": true
+  },
+  {
+   "id": "chat-0127",
+   "scheduled_s": 63.058529722955804,
+   "seconds": 1.3584437770441937,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0128",
+   "scheduled_s": 63.2538514926928,
+   "seconds": 1.1810738073072002,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0126",
+   "scheduled_s": 62.96982229597779,
+   "seconds": 1.7142682040222041,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0129",
+   "scheduled_s": 63.36474441443595,
+   "seconds": 1.4985640855640554,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0131",
+   "scheduled_s": 63.86731174005542,
+   "seconds": 1.3024667599445863,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0130",
+   "scheduled_s": 63.52677093889732,
+   "seconds": 1.8727837611026743,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0132",
+   "scheduled_s": 64.61791636531204,
+   "seconds": 2.0274495346879604,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0133",
+   "scheduled_s": 64.62889424979906,
+   "seconds": 2.0852935502009444,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0134",
+   "scheduled_s": 65.75657355115935,
+   "seconds": 1.6324875488406576,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": true
+  },
+  {
+   "id": "chat-0145",
+   "scheduled_s": 67.69833698645783,
+   "seconds": 0.36422131354217413,
+   "end": "left",
+   "status": 0,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0135",
+   "scheduled_s": 65.95197566100913,
+   "seconds": 2.664345938990877,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0136",
+   "scheduled_s": 66.24672526122589,
+   "seconds": 2.4387462387741152,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0137",
+   "scheduled_s": 66.41374814705293,
+   "seconds": 2.826110952947076,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0139",
+   "scheduled_s": 67.09093870798472,
+   "seconds": 2.527220192015278,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0140",
+   "scheduled_s": 67.28656871842449,
+   "seconds": 2.6409399815755137,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0138",
+   "scheduled_s": 66.92641508032679,
+   "seconds": 3.086663519673209,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0143",
+   "scheduled_s": 67.50655590580465,
+   "seconds": 2.774836994195354,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": true
+  },
+  {
+   "id": "chat-0142",
+   "scheduled_s": 67.40668656073444,
+   "seconds": 3.1935795392655564,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0141",
+   "scheduled_s": 67.29902428955656,
+   "seconds": 3.540211210443445,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0146",
+   "scheduled_s": 67.81777024521658,
+   "seconds": 3.1512220547834175,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0147",
+   "scheduled_s": 68.33352542986214,
+   "seconds": 2.662390470137865,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0144",
+   "scheduled_s": 67.52586836904644,
+   "seconds": 3.5041643309535715,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0151",
+   "scheduled_s": 70.52482919954686,
+   "seconds": 0.5949899004531432,
+   "end": "left",
+   "status": 0,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0148",
+   "scheduled_s": 68.52808827211564,
+   "seconds": 3.7325353278843636,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0153",
+   "scheduled_s": 70.92479622050628,
+   "seconds": 2.0330138794937227,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0154",
+   "scheduled_s": 71.66710993131075,
+   "seconds": 1.7147877686892485,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0149",
+   "scheduled_s": 68.74854139841365,
+   "seconds": 5.48746250158635,
+   "end": "failed",
+   "status": 500,
+   "attempts": 3,
+   "no_max_tokens": false,
+   "refusal_reasons": [
+    "failed",
+    "failed",
+    "failed"
+   ]
+  },
+  {
+   "id": "chat-0150",
+   "scheduled_s": 70.31439489687807,
+   "seconds": 4.995961603121927,
+   "end": "answered",
+   "status": 200,
+   "attempts": 3,
+   "no_max_tokens": false,
+   "refusal_reasons": [
+    "failed",
+    "failed"
+   ]
+  },
+  {
+   "id": "chat-0157",
+   "scheduled_s": 73.78070829167427,
+   "seconds": 1.6048880083257302,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0158",
+   "scheduled_s": 73.87079156798666,
+   "seconds": 1.5694711320133479,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0155",
+   "scheduled_s": 71.80223978226847,
+   "seconds": 3.677267417731528,
+   "end": "answered",
+   "status": 200,
+   "attempts": 2,
+   "no_max_tokens": false,
+   "refusal_reasons": [
+    "failed"
+   ]
+  },
+  {
+   "id": "chat-0156",
+   "scheduled_s": 73.39444877488464,
+   "seconds": 2.4036740251153645,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": true
+  },
+  {
+   "id": "chat-0152",
+   "scheduled_s": 70.88298802817567,
+   "seconds": 5.004008871824325,
+   "end": "failed",
+   "status": 500,
+   "attempts": 3,
+   "no_max_tokens": false,
+   "refusal_reasons": [
+    "failed",
+    "failed",
+    "failed"
+   ]
+  },
+  {
+   "id": "chat-0163",
+   "scheduled_s": 75.56281437701988,
+   "seconds": 1.1911390229801242,
+   "end": "refused",
+   "status": 503,
+   "attempts": 2,
+   "no_max_tokens": true,
+   "refusal_reasons": [
+    "failed",
+    "retry_limit"
+   ]
+  },
+  {
+   "id": "chat-0159",
+   "scheduled_s": 74.12322647976109,
+   "seconds": 2.638482120238919,
+   "end": "refused",
+   "status": 503,
+   "attempts": 2,
+   "no_max_tokens": false,
+   "refusal_reasons": [
+    "failed",
+    "retry_limit"
+   ]
+  },
+  {
+   "id": "chat-0164",
+   "scheduled_s": 75.95995927702798,
+   "seconds": 0.9353412229720277,
+   "end": "refused",
+   "status": 503,
+   "attempts": 2,
+   "no_max_tokens": false,
+   "refusal_reasons": [
+    "failed",
+    "retry_limit"
+   ]
+  },
+  {
+   "id": "chat-0162",
+   "scheduled_s": 74.89990264526575,
+   "seconds": 2.3231147547342488,
+   "end": "refused",
+   "status": 503,
+   "attempts": 2,
+   "no_max_tokens": true,
+   "refusal_reasons": [
+    "failed",
+    "retry_limit"
+   ]
+  },
+  {
+   "id": "chat-0160",
+   "scheduled_s": 74.41631091993443,
+   "seconds": 2.8540123800655692,
+   "end": "refused",
+   "status": 503,
+   "attempts": 2,
+   "no_max_tokens": false,
+   "refusal_reasons": [
+    "failed",
+    "retry_limit"
+   ]
+  },
+  {
+   "id": "chat-0161",
+   "scheduled_s": 74.61165615092833,
+   "seconds": 3.5732409490716748,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": true
+  },
+  {
+   "id": "chat-0166",
+   "scheduled_s": 76.94404188643857,
+   "seconds": 1.4838115135614345,
+   "end": "refused",
+   "status": 503,
+   "attempts": 2,
+   "no_max_tokens": true,
+   "refusal_reasons": [
+    "failed",
+    "retry_limit"
+   ]
+  },
+  {
+   "id": "chat-0165",
+   "scheduled_s": 76.81813095661268,
+   "seconds": 1.7824233433873218,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": true
+  },
+  {
+   "id": "chat-0168",
+   "scheduled_s": 79.02035011878418,
+   "seconds": 0.41539038121581484,
+   "end": "left",
+   "status": 0,
+   "attempts": 1,
+   "no_max_tokens": true
+  },
+  {
+   "id": "chat-0167",
+   "scheduled_s": 78.91418609887288,
+   "seconds": 0.9013153011271271,
+   "end": "refused",
+   "status": 503,
+   "attempts": 2,
+   "no_max_tokens": false,
+   "refusal_reasons": [
+    "failed",
+    "retry_limit"
+   ]
+  },
+  {
+   "id": "chat-0170",
+   "scheduled_s": 79.36026401014344,
+   "seconds": 1.005898789856559,
+   "end": "refused",
+   "status": 503,
+   "attempts": 2,
+   "no_max_tokens": false,
+   "refusal_reasons": [
+    "failed",
+    "retry_limit"
+   ]
+  },
+  {
+   "id": "chat-0169",
+   "scheduled_s": 79.04972369300498,
+   "seconds": 2.4271682069950202,
+   "end": "refused",
+   "status": 503,
+   "attempts": 3,
+   "no_max_tokens": true,
+   "refusal_reasons": [
+    "failed",
+    "failed",
+    "retry_limit"
+   ]
+  },
+  {
+   "id": "chat-0171",
+   "scheduled_s": 82.00413986031386,
+   "seconds": 0.9573534396861447,
+   "end": "refused",
+   "status": 503,
+   "attempts": 2,
+   "no_max_tokens": true,
+   "refusal_reasons": [
+    "failed",
+    "retry_limit"
+   ]
+  },
+  {
+   "id": "chat-0173",
+   "scheduled_s": 83.25434359694934,
+   "seconds": 0.9360320030506557,
+   "end": "refused",
+   "status": 503,
+   "attempts": 2,
+   "no_max_tokens": false,
+   "refusal_reasons": [
+    "failed",
+    "retry_limit"
+   ]
+  },
+  {
+   "id": "chat-0174",
+   "scheduled_s": 83.9842504749226,
+   "seconds": 0.944325625077397,
+   "end": "refused",
+   "status": 503,
+   "attempts": 2,
+   "no_max_tokens": false,
+   "refusal_reasons": [
+    "failed",
+    "retry_limit"
+   ]
+  },
+  {
+   "id": "chat-0172",
+   "scheduled_s": 82.68422252222028,
+   "seconds": 2.379583377779724,
+   "end": "refused",
+   "status": 503,
+   "attempts": 3,
+   "no_max_tokens": false,
+   "refusal_reasons": [
+    "failed",
+    "failed",
+    "retry_limit"
+   ]
+  },
+  {
+   "id": "chat-0175",
+   "scheduled_s": 84.55959627571902,
+   "seconds": 1.0324434242809843,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0176",
+   "scheduled_s": 85.87622048189971,
+   "seconds": 0.9613044181002977,
+   "end": "refused",
+   "status": 503,
+   "attempts": 2,
+   "no_max_tokens": false,
+   "refusal_reasons": [
+    "failed",
+    "retry_limit"
+   ]
+  },
+  {
+   "id": "chat-0178",
+   "scheduled_s": 86.92215969021923,
+   "seconds": 0.30753240978076235,
+   "end": "left",
+   "status": 0,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0177",
+   "scheduled_s": 86.47606969865932,
+   "seconds": 1.1936041013406822,
+   "end": "left",
+   "status": 0,
+   "attempts": 2,
+   "no_max_tokens": false,
+   "refusal_reasons": [
+    "failed"
+   ]
+  },
+  {
+   "id": "chat-0179",
+   "scheduled_s": 87.17513581845887,
+   "seconds": 0.8964497815411363,
+   "end": "refused",
+   "status": 503,
+   "attempts": 2,
+   "no_max_tokens": true,
+   "refusal_reasons": [
+    "failed",
+    "retry_limit"
+   ]
+  },
+  {
+   "id": "chat-0181",
+   "scheduled_s": 88.16074611884757,
+   "seconds": 0.9553256811524307,
+   "end": "refused",
+   "status": 503,
+   "attempts": 2,
+   "no_max_tokens": false,
+   "refusal_reasons": [
+    "failed",
+    "retry_limit"
+   ]
+  },
+  {
+   "id": "chat-0180",
+   "scheduled_s": 87.83465225970542,
+   "seconds": 1.60754914029458,
+   "end": "refused",
+   "status": 503,
+   "attempts": 2,
+   "no_max_tokens": false,
+   "refusal_reasons": [
+    "failed",
+    "retry_limit"
+   ]
+  },
+  {
+   "id": "chat-0182",
+   "scheduled_s": 89.4123181119683,
+   "seconds": 0.9013831880317014,
+   "end": "refused",
+   "status": 503,
+   "attempts": 2,
+   "no_max_tokens": false,
+   "refusal_reasons": [
+    "failed",
+    "retry_limit"
+   ]
+  },
+  {
+   "id": "chat-0183",
+   "scheduled_s": 90.97200311942134,
+   "seconds": 1.2625258805786501,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": true
+  },
+  {
+   "id": "chat-0185",
+   "scheduled_s": 91.0933753816071,
+   "seconds": 1.2837995183928967,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0184",
+   "scheduled_s": 91.00491823864058,
+   "seconds": 1.742917761359422,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0189",
+   "scheduled_s": 93.31909866653046,
+   "seconds": 0.39924123346953877,
+   "end": "left",
+   "status": 0,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0187",
+   "scheduled_s": 92.64357483126432,
+   "seconds": 1.251852868735682,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0186",
+   "scheduled_s": 92.46728362291925,
+   "seconds": 1.4515552770807432,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": true
+  },
+  {
+   "id": "chat-0188",
+   "scheduled_s": 92.93888284548967,
+   "seconds": 1.251407154510332,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": true
+  },
+  {
+   "id": "chat-0191",
+   "scheduled_s": 93.9969043306312,
+   "seconds": 1.822511069368801,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0190",
+   "scheduled_s": 93.57553033471576,
+   "seconds": 2.3209346652842413,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": true
+  },
+  {
+   "id": "chat-0192",
+   "scheduled_s": 95.04633143002089,
+   "seconds": 1.2928772699791153,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0194",
+   "scheduled_s": 95.71171146158804,
+   "seconds": 1.619305838411961,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0193",
+   "scheduled_s": 95.08652437080947,
+   "seconds": 2.4351604291905318,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0195",
+   "scheduled_s": 96.2772167543937,
+   "seconds": 1.6230397456062917,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0196",
+   "scheduled_s": 97.30910808551607,
+   "seconds": 1.0430453144839333,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": true
+  },
+  {
+   "id": "chat-0198",
+   "scheduled_s": 98.04610173601623,
+   "seconds": 1.341773763983781,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0197",
+   "scheduled_s": 97.56263892865044,
+   "seconds": 1.9725888713495578,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0199",
+   "scheduled_s": 98.9064862897387,
+   "seconds": 1.862583910261307,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0201",
+   "scheduled_s": 99.6731813729079,
+   "seconds": 1.5234472270920918,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0200",
+   "scheduled_s": 99.31305577345265,
+   "seconds": 1.9467320265473518,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0203",
+   "scheduled_s": 100.21631148694479,
+   "seconds": 2.248038913055211,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0206",
+   "scheduled_s": 100.68586647819204,
+   "seconds": 1.798169921807954,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": true
+  },
+  {
+   "id": "chat-0205",
+   "scheduled_s": 100.2997333910495,
+   "seconds": 2.1916654089504988,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0202",
+   "scheduled_s": 100.0697887706482,
+   "seconds": 2.6410683293517963,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0207",
+   "scheduled_s": 101.42670627383238,
+   "seconds": 1.344194226167616,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0204",
+   "scheduled_s": 100.26926087246882,
+   "seconds": 2.7686569275311825,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0208",
+   "scheduled_s": 101.5395663027638,
+   "seconds": 2.039198797236196,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0209",
+   "scheduled_s": 103.88395668965236,
+   "seconds": 1.2738324103476373,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0211",
+   "scheduled_s": 105.4547407367561,
+   "seconds": 1.0727319632439105,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0210",
+   "scheduled_s": 105.32342353794685,
+   "seconds": 1.4424438620531532,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0212",
+   "scheduled_s": 106.48719763974422,
+   "seconds": 1.2731667602557764,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": true
+  },
+  {
+   "id": "chat-0213",
+   "scheduled_s": 106.59447754691726,
+   "seconds": 1.5823782530827373,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0214",
+   "scheduled_s": 106.73194796970103,
+   "seconds": 1.5259256302989712,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": true
+  },
+  {
+   "id": "chat-0215",
+   "scheduled_s": 107.53162572142354,
+   "seconds": 1.9398684785764573,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0216",
+   "scheduled_s": 108.86521732244682,
+   "seconds": 1.5218682775531818,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0217",
+   "scheduled_s": 108.9587225803718,
+   "seconds": 1.8542114196282,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": true
+  },
+  {
+   "id": "chat-0218",
+   "scheduled_s": 110.15967044311022,
+   "seconds": 1.032638356889791,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0220",
+   "scheduled_s": 110.54211263685353,
+   "seconds": 1.3326479631464707,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": true
+  },
+  {
+   "id": "chat-0219",
+   "scheduled_s": 110.4185567472332,
+   "seconds": 1.902256752766803,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0221",
+   "scheduled_s": 112.02563953339275,
+   "seconds": 1.0720787666072482,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": true
+  },
+  {
+   "id": "chat-0222",
+   "scheduled_s": 113.0324440037772,
+   "seconds": 0.35010499622279667,
+   "end": "left",
+   "status": 0,
+   "attempts": 1,
+   "no_max_tokens": true
+  },
+  {
+   "id": "chat-0223",
+   "scheduled_s": 113.73602133726143,
+   "seconds": 1.7825161627385597,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  },
+  {
+   "id": "chat-0224",
+   "scheduled_s": 114.36477264426578,
+   "seconds": 1.3837659557342192,
+   "end": "answered",
+   "status": 200,
+   "attempts": 1,
+   "no_max_tokens": false
+  }
+ ]
+}

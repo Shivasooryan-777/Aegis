@@ -1,0 +1,117 @@
+{
+ "name": "seed1-cancel-off",
+ "kind": "cancel-off",
+ "seed": 1,
+ "repeat_of_a_run_that_was_not_valid": false,
+ "started": "2026-12-27T14:12:27.2108031Z",
+ "ended": "2026-12-27T14:14:30.4518051Z",
+ "valid": true,
+ "problems": [],
+ "aegis_ended_by_itself": false,
+ "aegis_settings_file": "aegis-budget-30-cancel-off.json",
+ "aegis_start_up_log": {
+  "address": "127.0.0.1:8080",
+  "agent_retry_after": "5s",
+  "breaker_on": false,
+  "cancel_when_client_leaves": false,
+  "identical_tool_calls": 5,
+  "level": "INFO",
+  "max_calls_at_once": 7,
+  "memory_limit_mib": 512,
+  "msg": "aegis started",
+  "places_kept_for_chat": 3,
+  "repeat_limit_kept_for_chat": 10,
+  "repeat_limit_most_saved": 20,
+  "repeat_limit_on": true,
+  "repeat_limit_percent": 10,
+  "run_max_calls": 100,
+  "run_max_time": "30m0s",
+  "run_max_tokens": 200000,
+  "run_rule_list": [
+   {
+    "max_calls": 30,
+    "run_id_starts_with": "agent-over-budget",
+    "tenant": "agents"
+   }
+  ],
+  "run_rules": 1,
+  "second_try_on": true,
+  "time": "2026-12-27T19:42:27.1217154+05:30",
+  "token_floor": -38000,
+  "token_refill_per_minute": 114000,
+  "token_tank_size": 9500,
+  "tokens_kept_for_chat": 4000,
+  "tokens_per_minute": 120000
+ },
+ "sha256": {
+  "aegis": "727187862f0733d975374c3f3619b9c4d34c3927ef96ce937c1d34990ff8bd43",
+  "aegis settings": "2cf1a977d4eb35650f2b2d60ec8e411ca41baf8a9a0aa51a4be1d253fbe36ff1",
+  "loadgen": "d3a518dc08b54eb6384ca1f26391aa8d65ef1786e817edc046714ab5ef49204f",
+  "mockprovider": "1c54471a2eeebf78ffdb2f2e2d806640ec123513600eb4b8046cd844c70d48da",
+  "scenario": "86dd5ab91258a3bc852a7021aaef92c00506010020677509cc839628633f6715"
+ },
+ "power_before": {
+  "plugged_in": "yes",
+  "charge_percent": 63,
+  "battery_saver": false
+ },
+ "power_after": {
+  "plugged_in": "yes",
+  "charge_percent": 67,
+  "battery_saver": false
+ },
+ "result_file": "20261227-141429-comparison-all-seed1.json",
+ "calls": {
+  "logged_by_aegis": 443,
+  "counted_by_provider": 443,
+  "logged_but_not_counted": 0
+ },
+ "aegis_log": {
+  "requests": 526,
+  "waited_for_a_place": {
+   "requests": 346,
+   "seconds": 2626.727
+  },
+  "waited_for_tokens": {
+   "requests": 9,
+   "seconds": 5.805
+  },
+  "waited_for_a_429_pause": {
+   "requests": 0,
+   "seconds": 0
+  },
+  "waited_for_the_breaker": {
+   "requests": 0,
+   "seconds": 0
+  },
+  "provider_429_pauses": 0,
+  "turns": {
+   "chat": 238,
+   "overdue": 2,
+   "share": 185
+  },
+  "reasons": {
+   "client_left": 55,
+   "forwarded": 401,
+   "loop_detected": 1,
+   "retry_limit": 66,
+   "run_budget": 2,
+   "run_budget_reserved": 1
+  },
+  "pushed_out": 0,
+  "second_tries": {
+   "client_left": 1,
+   "is_a_repeat": 8,
+   "no_allowance": 55,
+   "sent": 18
+  },
+  "internal_errors": 0,
+  "breaker_events": {}
+ },
+ "provider_off_its_rules": {
+  "answers": 348,
+  "least_ms": 0.07,
+  "most_ms": 46.2
+ },
+ "calls_while_the_provider_failed": 118
+}

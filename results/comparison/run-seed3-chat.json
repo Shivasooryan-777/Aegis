@@ -1,0 +1,34 @@
+{
+ "name": "seed3-chat",
+ "kind": "chat",
+ "seed": 3,
+ "repeat_of_a_run_that_was_not_valid": false,
+ "started": "2026-12-27T14:33:41.8983839Z",
+ "ended": "2026-12-27T14:35:38.9609307Z",
+ "valid": true,
+ "problems": [],
+ "aegis_ended_by_itself": false,
+ "sha256": {
+  "aegis": "727187862f0733d975374c3f3619b9c4d34c3927ef96ce937c1d34990ff8bd43",
+  "loadgen": "d3a518dc08b54eb6384ca1f26391aa8d65ef1786e817edc046714ab5ef49204f",
+  "mockprovider": "1c54471a2eeebf78ffdb2f2e2d806640ec123513600eb4b8046cd844c70d48da",
+  "scenario": "86dd5ab91258a3bc852a7021aaef92c00506010020677509cc839628633f6715"
+ },
+ "power_before": {
+  "plugged_in": "yes",
+  "charge_percent": 83,
+  "battery_saver": false
+ },
+ "power_after": {
+  "plugged_in": "yes",
+  "charge_percent": 86,
+  "battery_saver": false
+ },
+ "result_file": "20261227-143537-comparison-chat-seed3.json",
+ "provider_off_its_rules": {
+  "answers": 211,
+  "least_ms": 0.05,
+  "most_ms": 1.29
+ },
+ "calls_while_the_provider_failed": 62
+}
