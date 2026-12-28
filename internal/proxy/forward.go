@@ -3,8 +3,10 @@ package proxy
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/textproto"
@@ -23,6 +25,49 @@ type answer struct {
 	status int
 	header http.Header
 	body   []byte
+
+	// Some providers send an error with status 200. The app still gets the 200.
+	errorIn200 bool
+	errorCode  int // of that error; 0 if it has no usable one
+}
+
+// unknownError stands for an error in a 200 without a usable code. It is a
+// failure, but no status that is tried again.
+const unknownError = 999
+
+// means is the status that AEGIS acts on: the one of the answer, or the one that
+// an error inside a 200 stands for.
+func (a *answer) means() int {
+	switch {
+	case !a.errorIn200:
+		return a.status
+	case a.errorCode == 0:
+		return unknownError
+	}
+	return a.errorCode
+}
+
+// errorInside looks for an error in an answer with status 200. It counts only if
+// the answer has no choices. The code counts only if it is a number that could
+// have been the status of an error.
+func errorInside(status int, body []byte) (inside bool, code int) {
+	if status != http.StatusOK || !bytes.Contains(body, []byte(`"error"`)) {
+		return false, 0 // nearly every answer ends here, without being read twice
+	}
+	set := func(v json.RawMessage) bool { return len(v) > 0 && string(v) != "null" }
+	var in map[string]json.RawMessage
+	if json.Unmarshal(body, &in) != nil || !set(in["error"]) || set(in["choices"]) {
+		return false, 0
+	}
+	var problem map[string]json.RawMessage
+	if json.Unmarshal(in["error"], &problem) != nil {
+		return true, 0 // the error is only a text, for example
+	}
+	n, err := strconv.ParseFloat(string(problem["code"]), 64) // fails for a text, with its quotes
+	if err != nil || n != math.Trunc(n) || n < 400 || n > 599 {
+		return true, 0
+	}
+	return true, int(n)
 }
 
 // newTransport sets up the connections to the provider. Several of Go's
@@ -50,6 +95,9 @@ func newTransport(cfg config.Config) *http.Transport {
 func (s *Server) send(ctx context.Context, r *http.Request, body []byte, res *result) (*answer, error) {
 	target := *s.target
 	target.RawQuery = r.URL.RawQuery
+	var used connection
+	ctx = used.watch(ctx)
+	defer func() { res.reused, res.idle = used.seen() }()
 	out, err := http.NewRequestWithContext(ctx, http.MethodPost, target.String(), bytes.NewReader(body))
 	if err != nil {
 		return nil, err
@@ -83,7 +131,9 @@ func (s *Server) send(ctx context.Context, r *http.Request, body []byte, res *re
 	if int64(len(data)) > s.cfg.MaxAnswerBytes {
 		return nil, errAnswerTooLarge
 	}
-	return &answer{status: in.StatusCode, header: in.Header, body: data}, nil
+	got := &answer{status: in.StatusCode, header: in.Header, body: data}
+	got.errorIn200, got.errorCode = errorInside(got.status, data)
+	return got, nil
 }
 
 func (a *answer) write(w http.ResponseWriter) error {

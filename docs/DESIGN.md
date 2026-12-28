@@ -205,7 +205,8 @@ Think of a tank that refills steadily. Each request takes tokens out, and it wai
 |---|---|---|
 | Never sent, including a crash before sending | All returned | Returned |
 | Answered, with usage | Replaced by the real usage | Counts |
-| Refused by the provider: 429, 5xx or any other error such as 400 | All returned | Counts |
+| Refused by the provider: 429, 5xx or any other error such as 400, also inside a 200 (section 3.7) | All returned | Counts |
+| An error inside a 200 without a usable code | Kept in full, because nobody knows what the provider did | Counts |
 | Cancelled, timed out, deadline passed, connection dropped, answer too large, answer without usage, compressed answer, or a crash after sending | Kept in full, because the provider may have done the work | Counts |
 
 Each reservation is settled once, together with giving back the place. Trying it a second time changes nothing.
@@ -338,6 +339,25 @@ This works without a run ID. It does not catch an agent that alternates between 
 ### 3.7 Retries and circuit breaker
 
 **Which failures are tried again:** 429, 500, 502, 503, 504, and connections that fail before the whole answer has arrived. AEGIS tries at most once more, and never if the app already marks the request as a retry.
+
+**An error inside a 200.** Some providers send an error with status 200. AEGIS treats it like the same error sent with its own status. This applies only if the status is 200 and the answer has `error` and no `choices`; `null` counts as not there. An error inside a choice, or in a list, is handled like any other 200.
+
+| Code inside | Tokens | Second try | Breaker | Pause for new starts |
+|---|---|---|---|---|
+| 429 | Returned | Possible | Neither | Yes, as after any 429 |
+| 500, 502, 503, 504 | Returned | Possible | Failure | No |
+| Any other from 400 to 599 | Returned | No | As that status: a failure from 500 on | No |
+| Missing, a text such as `"429"`, or any other number | **Kept** | No | Failure | No |
+
+- The app gets the provider's answer unchanged, with its 200, after any second try.
+- The log shows `error_in_200` and `error_code_in_200` (0 if there is no usable one), and `first_error_code_in_200` if a second try followed. Never the text of the error.
+
+**Failed connections in the log.** If a connection fails, `connection_failure` gives the kind: `timeout`, `reset`, `aborted` (this computer gave the connection up), `refused`, `name_lookup`, `certificate`, `closed_early` or `other`. Go's own error text is never logged, because it can hold an address.
+
+- `connection_reused` and `connection_idle_ms` show whether the connection had served an earlier call and how long it had been unused since. `first_connection_failure` is the kind for the first try, if a second one followed.
+- A client that left, the app's deadline and AEGIS's own `provider_timeout` end a call on purpose. They keep their reasons, and `connection_failure` stays empty.
+
+> **Go in plain words: httptrace.** It is a hook: a function that AEGIS hands to Go's HTTP code, which calls it when it has a connection for the request. Go may do that from another goroutine, even after the request has ended. So a lock guards the noted values, and the request takes a copy.
 
 **How long it waits:** the provider's `Retry-After` if there is one. Otherwise a random time up to 0.5 s, so requests that failed together do not return together.
 
@@ -490,6 +510,8 @@ Refusals are JSON with a machine-readable `reason`. Final refusals also carry `x
 | Provider said 429 | The provider's answer, after any retry | Yes | No, it pauses new starts instead |
 | Provider said anything else, such as 400, 401, 403, 404 or 413 | The provider's answer | Unchanged | No |
 | Provider said 500, 502, 503 or 504 | The provider's answer, after any retry | Yes | **Yes** |
+| Provider sent an error inside a 200, with a code from 400 to 599 | The provider's answer with its 200, after any retry | The app has to look inside | As that code would |
+| Provider sent an error inside a 200 without a usable code | The provider's answer with its 200 | The app has to look inside | **Yes** |
 | Could not connect, or connection dropped before the whole answer arrived | 502 `provider_unreachable` | Yes | **Yes** |
 | The whole call took longer than AEGIS's own time limit *(start: 60 s)* | 504 `provider_timeout` | No | **Yes** |
 | Provider's answer larger than the limit | 502 `provider_answer_too_large` | No | No |
@@ -636,6 +658,12 @@ Each decision package also has small tests with a hand-moved clock. The examples
 ## 8. Known limits
 
 - One provider call may take 60 s in all, waiting and answer together. Slow models may need a higher value. It is a setting. A longer deadline, such as 300 s for batch, does not extend a single call.
+- **A connection that dies unnoticed can make one user wait about 19 s, or until the deadline.** This holds for the default settings. AEGIS limits connecting and the certificate check to 10 s each, but not the wait for an answer on a connection that is already open. Only `provider_timeout` and the deadline end that wait.
+  - It was seen in 2 of 42 real calls that followed an earlier one, after 19.0 s each and 22 to 31 s without traffic. **The cause is not proven:** AEGIS did not log it then.
+  - A shorter `idle_connection_timeout` is expected to make it rarer, because AEGIS then opens a new connection sooner. **That was not shown,** and 2 failures are too few to show it. The settings for real providers use 10 s; the default is still 30 s.
+  - A second try may follow, but only if the allowance has 1 saved up and the deadline leaves time. The user then waits about 19 s, up to 0.5 s more, and the second call. If that hangs too, chat gets 504 `deadline` at 30 s.
+- AEGIS uses HTTP/1.1 with every provider, also with those that offer HTTP/2.
+- **An app that looks at the status alone takes an error inside a 200 for a good answer,** because AEGIS passes it on unchanged.
 - AEGIS asks for answers that are not compressed, so they take more room on the way. If a provider compresses one anyway, the app gets it unchanged, the reservation is kept in full and a warning is logged.
 - Images inside a request count as text, so their estimate is far too high. Such a request can get 413 although the provider would accept it.
 - **The breaker is off by default, so AEGIS does not protect a failing provider much.** It sent about 6 times as many calls to it in the simulation: 126 against 21 (middle values). A provider that hangs, one that gets worse from extra calls, and apps that free their connection while they wait were not tested. The breaker may be worth switching on there.

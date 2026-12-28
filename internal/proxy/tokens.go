@@ -96,7 +96,7 @@ func estimateParts(body []byte, usual int) (input, answer int, err error) {
 const (
 	settledUsed       = "used"       // replaced by the usage in the answer
 	settledReturned   = "returned"   // the provider refused the call
-	settledKept       = "kept"       // no answer, but the provider may have done the work
+	settledKept       = "kept"       // no answer that says so, but the provider may have done the work
 	settledNoUsage    = "no_usage"   // kept: the answer has no usage that makes sense
 	settledUnreadable = "unreadable" // kept: the answer is compressed
 	settledNotSent    = "not_sent"   // returned: the call never left
@@ -109,7 +109,9 @@ func settlement(got *answer, sent bool) (how string, used int) {
 		return settledNotSent, 0
 	case got == nil:
 		return settledKept, 0
-	case got.status < 200 || got.status > 299:
+	case got.means() == unknownError: // nobody knows what the provider did
+		return settledKept, 0
+	case got.means() < 200 || got.means() > 299:
 		return settledReturned, 0
 	}
 	for _, coding := range got.header.Values("Content-Encoding") {
@@ -193,7 +195,7 @@ func (s *Server) finish(ticket *scheduler.Ticket, got *answer, res *result, how 
 	case settledReturned:
 		r.Settled = true
 	}
-	if got != nil && got.status == http.StatusTooManyRequests {
+	if got != nil && got.means() == http.StatusTooManyRequests {
 		r.Pause = pause(got.header, time.Now(), s.cfg)
 		res.pause = r.Pause
 	}

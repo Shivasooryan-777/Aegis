@@ -129,15 +129,19 @@ type result struct {
 	cutOff        bool   // the reply could not be written completely
 	crashedAt     string // function and line, if AEGIS crashed
 
-	repeat      bool   // a retry by the app, of a request that was sent before
-	body        []byte // until it is known whether the request was ever sent
-	edit        edit   // what AEGIS changed in it
-	everSent    bool
-	tries       int // that may have reached the provider
-	pass        *retry.Pass
-	second      string // why there was a second try, or why not
-	firstStatus int    // of the first try, if a second one followed
-	retryWait   time.Duration
+	repeat    bool   // a retry by the app, of a request that was sent before
+	body      []byte // until it is known whether the request was ever sent
+	edit      edit   // what AEGIS changed in it
+	everSent  bool
+	tries     int // that may have reached the provider
+	pass      *retry.Pass
+	second    string // why there was a second try, or why not
+	retryWait time.Duration
+
+	// Of the first try, if a second one followed.
+	firstStatus    int
+	firstErrorCode int    // of an error in a 200
+	firstFailure   string // of the connection
 }
 
 // try is what happened to one try. A second try starts with a new one.
@@ -154,6 +158,11 @@ type try struct {
 	usageCut       bool          // the usage was too large to believe or to pay back
 	sent           bool          // the call may have reached the provider
 	pause          time.Duration // that the provider asked for
+	errorIn200     bool          // the provider sent an error with status 200
+	errorCode      int           // of that error; 0 if it has no usable one
+	failure        string        // of the connection; empty if AEGIS or the client ended the call
+	reused         bool          // the connection had served an earlier call
+	idle           time.Duration // how long it had been unused before
 }
 
 // ServeHTTP handles one request. Go runs it in a new goroutine each time.
@@ -224,10 +233,17 @@ func (s *Server) logResult(res *result, start time.Time) {
 		slog.Int64("deadline_ms", res.request.Deadline.Milliseconds()),
 		slog.String("provider_call", res.call),
 		slog.Int("provider_status", res.providerStatus),
+		slog.Bool("error_in_200", res.errorIn200),
+		slog.Int("error_code_in_200", res.errorCode),
+		slog.String("connection_failure", res.failure),
+		slog.Bool("connection_reused", res.reused),
+		slog.Int64("connection_idle_ms", res.idle.Milliseconds()),
 		slog.Bool("repeat", res.repeat),
 		slog.Int("tries", res.tries),
 		slog.String("second_try", res.second),
 		slog.Int("first_status", res.firstStatus),
+		slog.Int("first_error_code_in_200", res.firstErrorCode),
+		slog.String("first_connection_failure", res.firstFailure),
 		slog.Int64("retry_wait_ms", res.retryWait.Milliseconds()),
 		slog.Bool("reply_cut_off", res.cutOff),
 		slog.String("crashed_at", res.crashedAt),
@@ -355,6 +371,7 @@ func (s *Server) waitAndCall(r *http.Request, body []byte, res *result, getPlace
 	got, no, res.call = s.call(r, body, res)
 	if got != nil {
 		res.providerStatus = got.status
+		res.errorIn200, res.errorCode = got.errorIn200, got.errorCode
 	}
 	if r.Context().Err() != nil {
 		ending = endingWithoutClient(got, res.call, !time.Now().Before(res.deadline))
@@ -383,7 +400,7 @@ func endingWithoutClient(got *answer, call string, late bool) scheduler.Ending {
 		return scheduler.ClientLeftAndFailed
 	case call == "cancelled": // by the client leaving, or AEGIS stops anyway
 		return scheduler.ClientLeft
-	case got != nil && got.status != http.StatusTooManyRequests && got.status < 500:
+	case got != nil && got.means() != http.StatusTooManyRequests && got.means() < 500:
 		return scheduler.ClientLeft
 	}
 	return scheduler.ClientLeftAndFailed
@@ -510,6 +527,8 @@ func (s *Server) call(r *http.Request, body []byte, res *result) (*answer, *refu
 	case ctx.Err() != nil:
 		return nil, clientLeft(), "cancelled"
 	default:
+		// Nobody ended the call on purpose, so the connection itself failed.
+		res.failure = connectionFailure(err)
 		return nil, &refusal{status: http.StatusBadGateway, reason: reasonUnreachable, message: "the provider could not be reached, or dropped the connection", retry: true}, "failed"
 	}
 }

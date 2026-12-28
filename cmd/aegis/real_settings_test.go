@@ -75,3 +75,20 @@ func TestRealProviderSettings(t *testing.T) {
 		})
 	}
 }
+
+// Two real calls failed on connections that had been unused for 22 and 31 s. The
+// settings for real providers close them long before that. The default stays.
+func TestIdleTimeForRealProviders(t *testing.T) {
+	for _, name := range []string{"groq", "openrouter", "gemini"} {
+		cfg, err := config.Load("../../scenarios/aegis-real-" + name + ".json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := time.Duration(cfg.IdleConnectionTimeout); got != 10*time.Second {
+			t.Errorf("%s: %s", name, got)
+		}
+	}
+	if got := time.Duration(config.Default().IdleConnectionTimeout); got != 30*time.Second {
+		t.Errorf("the default is now %s", got)
+	}
+}

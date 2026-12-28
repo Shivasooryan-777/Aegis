@@ -253,3 +253,39 @@ func TestConfigIsShown(t *testing.T) {
 		t.Errorf("got %v", got)
 	}
 }
+
+// Every answer with status 200 has choices and no error, and every error has its
+// own status. AEGIS treats an error inside a 200 as a failure, so this is why
+// that rule never acted in the published comparison.
+func TestNoErrorInsideA200(t *testing.T) {
+	srv, _ := testServer(t, func(c *Config) {
+		fast(c)
+		c.ErrorRate, c.Random429Rate = 0.4, 0.2
+	})
+	seen := map[int]int{}
+	for i := range 60 {
+		body := chatBody
+		if i%10 == 0 {
+			body = `{"messages":1}`
+		}
+		res, text, err := post(t.Context(), srv.URL+"/v1/chat/completions", body, map[string]string{headerRequestID: fmt.Sprint(i)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var in map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(text), &in); err != nil {
+			t.Fatal(err)
+		}
+		_, failed := in["error"]
+		_, answered := in["choices"]
+		if good := res.StatusCode == http.StatusOK; good != answered || good == failed {
+			t.Errorf("status %d with %s", res.StatusCode, text)
+		}
+		seen[res.StatusCode]++
+	}
+	for _, status := range []int{200, 400, 429, 500} {
+		if seen[status] == 0 {
+			t.Errorf("no answer with status %d, so the test shows less than it should: %v", status, seen)
+		}
+	}
+}

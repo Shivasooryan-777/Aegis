@@ -268,35 +268,31 @@ func TestReal429(t *testing.T) {
 	}
 }
 
-// FINDING, kept as it is today: AEGIS takes a 200 with an error inside for a
-// success. The tokens stay reserved in full, in the tank and in the run, the
-// breaker counts a good result, and nothing pauses even for a 429 inside.
-func TestErrorInsideA200IsTakenForASuccess(t *testing.T) {
+// An error inside a 200 has the effects of the same error with its own status:
+// here the pause of a 429, and its tokens come back. The app gets the 200 as it
+// is. Changed in Phase 5: AEGIS took such an answer for a success before.
+func TestErrorInsideA200CountsAsThatError(t *testing.T) {
 	const body = `{"error":{"code":429,"message":"SECRET"},"user_id":"SECRET"}`
-	fake, trust := httpsFake(t, "openrouter.ai", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, body) })
-	a := startReal(t, "openrouter", fake, trust, func(c *config.Config) {
-		c.Breaker.On, c.Breaker.Results, c.Breaker.MinResults = true, 2, 2
+	calls := make(chan bool, 5)
+	fake, trust := httpsFake(t, "openrouter.ai", func(w http.ResponseWriter, _ *http.Request) {
+		calls <- true
+		_, _ = io.WriteString(w, body)
 	})
-	for i := range 3 { // with a breaker that opens after 2 failures
-		res, got := mustPost(t, a.url+"/v1/chat/completions", realBody, bearer())
-		if res.StatusCode != 200 || got != body {
-			t.Fatalf("call %d: the app got %d %s", i, res.StatusCode, got)
-		}
+	a := startReal(t, "openrouter", fake, trust, nil)
+	res, got := mustPost(t, a.url+"/v1/chat/completions", realBody, bearer())
+	if res.StatusCode != 200 || got != body {
+		t.Fatalf("the app got %d %s", res.StatusCode, got)
 	}
-	waitFor(t, "3 log lines", func() bool { return strings.Count(a.logs.String(), `"msg":"request"`) == 3 })
 	line := lastRequest(t, a)
-	want := map[string]any{"reason": "forwarded", "reservation": settledNoUsage, "tokens_used": 0.0, "provider_pause_ms": 0.0, "second_try": "", "run_calls": 3.0}
+	want := map[string]any{"reason": "forwarded", "status": 200.0, "provider_status": 200.0, "error_in_200": true, "error_code_in_200": 429.0,
+		"reservation": settledReturned, "tokens_used": 0.0, "provider_pause_ms": 60_000.0, "second_try": secondOff, "tries": 1.0, "run_calls": 1.0}
 	for name, v := range want {
 		if line[name] != v {
 			t.Errorf("%s is %v, want %v", name, line[name], v)
 		}
 	}
-	// The state is taken when a call is accepted: two earlier calls still count in full.
-	if each := line["tokens_reserved"].(float64); line["run_tokens_used"] != 2*each {
-		t.Errorf("the run was charged %v tokens for 2 calls of %v", line["run_tokens_used"], each)
-	}
-	if strings.Contains(a.logs.String(), `"msg":"breaker"`) || !a.server.queue.BreakerClosed() {
-		t.Error("the breaker saw a failure")
+	if len(calls) != 1 || strings.Contains(a.logs.String(), "SECRET") {
+		t.Errorf("%d calls, or the text of the error was logged", len(calls))
 	}
 }
 

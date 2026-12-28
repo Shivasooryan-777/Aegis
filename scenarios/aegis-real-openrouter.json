@@ -10,5 +10,6 @@
   "default_answer_tokens": 64,
   "added_limit_field": "max_tokens",
   "pause_without_retry_after": "60s",
+  "idle_connection_timeout": "10s",
   "second_try": { "on": false }
 }

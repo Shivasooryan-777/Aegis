@@ -65,7 +65,7 @@ func worthAnother(got *answer, no *refusal) bool {
 	if got == nil {
 		return no != nil && no.reason == reasonUnreachable
 	}
-	switch got.status {
+	switch got.means() {
 	case http.StatusTooManyRequests, http.StatusInternalServerError, http.StatusBadGateway,
 		http.StatusServiceUnavailable, http.StatusGatewayTimeout:
 		return true
@@ -134,7 +134,7 @@ func (s *Server) tryAgain(r *http.Request, body []byte, res *result, wait time.D
 	}
 
 	before := res.try
-	res.firstStatus = before.providerStatus
+	res.firstStatus, res.firstErrorCode, res.firstFailure = before.providerStatus, before.errorCode, before.failure
 	res.try = try{call: "not_sent"}
 	res.pass = pass
 	if res.request.RunID != "" && s.reserveRun(res) != nil {
@@ -201,9 +201,9 @@ func health(got *answer, call string, sent bool) retry.Outcome {
 	switch {
 	case !sent:
 		return retry.Neither // the provider had no part in it
-	case got != nil && got.status == http.StatusTooManyRequests:
+	case got != nil && got.means() == http.StatusTooManyRequests:
 		return retry.Neither // it is all right, only asked too often
-	case got != nil && got.status >= 500:
+	case got != nil && got.means() >= 500:
 		return retry.Bad
 	case got != nil:
 		return retry.Good
