@@ -1,0 +1,15 @@
+{
+  "provider_url": "https://generativelanguage.googleapis.com/v1beta/openai/",
+  "max_calls_at_once": 2,
+  "places_kept_for_chat": 1,
+  "tokens_per_minute": 10500,
+  "token_stock": 4500,
+  "tokens_kept_for_chat": 1300,
+  "requests_per_minute": 4,
+  "request_stock": 2,
+  "default_answer_tokens": 64,
+  "added_limit_field": "max_tokens",
+  "pause_without_retry_after": "60s",
+  "idle_connection_timeout": "45s",
+  "second_try": { "on": false }
+}

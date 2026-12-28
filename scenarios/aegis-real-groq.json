@@ -1,0 +1,14 @@
+{
+  "provider_url": "https://api.groq.com/openai/v1",
+  "max_calls_at_once": 2,
+  "places_kept_for_chat": 1,
+  "tokens_per_minute": 5400,
+  "token_stock": 2600,
+  "tokens_kept_for_chat": 800,
+  "requests_per_minute": 8,
+  "request_stock": 3,
+  "default_answer_tokens": 64,
+  "added_limit_field": "max_completion_tokens",
+  "pause_without_retry_after": "60s",
+  "second_try": { "on": false }
+}

@@ -1,0 +1,78 @@
+type Shelf struct {
+	Name     string
+	Capacity int
+	books    map[string]*Book
+	order    []string
+}
+
+type Book struct {
+	Title  string
+	Pages  int
+	LentTo string
+	DueOn  time.Time
+}
+
+var ErrFull = errors.New("the shelf is full")
+
+// Add puts a book on the shelf unless there is no room left.
+func (s *Shelf) Add(b *Book) error {
+	if len(s.books) >= s.Capacity {
+		return fmt.Errorf("adding %q to %s: %w", b.Title, s.Name, ErrFull)
+	}
+	if _, exists := s.books[b.Title]; exists {
+		return fmt.Errorf("%q is on %s already", b.Title, s.Name)
+	}
+	if s.books == nil {
+		s.books = make(map[string]*Book, s.Capacity)
+	}
+	s.books[b.Title] = b
+	s.order = append(s.order, b.Title)
+	return nil
+}
+
+// Overdue lists the books that should have come back before now.
+func (s *Shelf) Overdue(now time.Time) []*Book {
+	var late []*Book
+	for _, title := range s.order {
+		b := s.books[title]
+		if b.LentTo != "" && now.After(b.DueOn) {
+			late = append(late, b)
+		}
+	}
+	sort.Slice(late, func(i, j int) bool {
+		return late[i].DueOn.Before(late[j].DueOn)
+	})
+	return late
+}
+
+def monthly_report(rows, month):
+    """Count the loans of one month for each reader."""
+    totals = {}
+    for row in rows:
+        if row["month"] != month or row.get("cancelled"):
+            continue
+        reader = row["reader"].strip().lower()
+        totals[reader] = totals.get(reader, 0) + 1
+    return sorted(totals.items(), key=lambda item: (-item[1], item[0]))
+
+
+async function loadShelves(url, { retries = 2, signal } = {}) {
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    const response = await fetch(`${url}/shelves?attempt=${attempt}`, { signal });
+    if (response.ok) {
+      const { shelves = [] } = await response.json();
+      return shelves.filter((shelf) => shelf.capacity > 0);
+    }
+    if (response.status < 500) break;
+    await new Promise((resolve) => setTimeout(resolve, 250 * 2 ** attempt));
+  }
+  throw new Error("the shelves could not be loaded");
+}
+
+SELECT s.name, COUNT(b.id) AS lent, AVG(b.pages) AS average_pages
+FROM shelves AS s
+LEFT JOIN books AS b ON b.shelf_id = s.id AND b.lent_to IS NOT NULL
+WHERE s.capacity BETWEEN 10 AND 200
+GROUP BY s.name
+HAVING COUNT(b.id) >= 3
+ORDER BY lent DESC, s.name ASC;
