@@ -121,9 +121,11 @@ func (c *checker) run(ctx context.Context) (err error) {
 	if err != nil {
 		return err
 	}
+	which := "the program of the published comparison"
 	if !sums.Same {
-		return errors.New("bin/aegis is not the program of the published comparison; build it again from unchanged code")
+		which = "NOT the program of the published comparison"
 	}
+	c.say("AEGIS is %s (SHA-256 %.12s...).", which, sums.Aegis)
 
 	ctx, cancel := context.WithTimeout(ctx, runDeadline)
 	defer cancel()

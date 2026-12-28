@@ -830,9 +830,9 @@ func TestSettingsAreChecked(t *testing.T) {
 func TestOtherReasonsNotToRun(t *testing.T) {
 	f := newFake(t, normal)
 	b := newBench(t, "groq", f, nil)
-	b.hashes = func(string) (hashes, error) { return hashes{Aegis: "x"}, nil }
-	if err := b.run(t.Context()); err == nil || !strings.Contains(err.Error(), "not the program of the published comparison") {
-		t.Errorf("another AEGIS: %v", err)
+	b.hashes = func(string) (hashes, error) { return hashes{}, errors.New("AEGIS has to be built before this") }
+	if err := b.run(t.Context()); err == nil || !strings.Contains(err.Error(), "has to be built") {
+		t.Errorf("no AEGIS: %v", err)
 	}
 	g := newBench(t, "gemini", f, nil)
 	g.given = false
@@ -841,6 +841,56 @@ func TestOtherReasonsNotToRun(t *testing.T) {
 	}
 	if len(f.got()) != 0 {
 		t.Error("a call was sent")
+	}
+}
+
+// Any build of AEGIS may be checked. The result says which one it was, and the
+// other limits do not depend on it.
+func TestAnyBuildIsAccepted(t *testing.T) {
+	for _, same := range []bool{true, false} {
+		t.Run(fmt.Sprintf("published %v", same), func(t *testing.T) {
+			f := newFake(t, func(n int, a arrival, w http.ResponseWriter) {
+				if n == 3 {
+					w.WriteHeader(429)
+					return
+				}
+				normal(n, a, w)
+			})
+			b := newBench(t, "groq", f, nil)
+			sums := hashes{Aegis: "0123456789abcdef", Settings: "s", Same: same}
+			b.hashes = func(string) (hashes, error) { return sums, nil }
+			if d := b.mustRun(t); d.Hashes != sums || d.Sent != 3 {
+				t.Errorf("saved %+v after %d calls", d.Hashes, d.Sent)
+			}
+			if said := strings.Contains(b.out.String(), "NOT the program of the published comparison (SHA-256 0123456789ab...)"); said == same {
+				t.Errorf("the screen shows %s", b.out)
+			}
+			// Another build is no reason for a second run on the same day.
+			sums.Aegis = "fedcba9876543210"
+			if err := b.run(t.Context()); err == nil || len(f.got()) != 3 {
+				t.Errorf("a second run with a new build: %v, %d calls", err, len(f.got()))
+			}
+		})
+	}
+}
+
+// The hash is the one of the file that would be started.
+func TestHashOfTheProgram(t *testing.T) {
+	ownProject(t)
+	set := filepath.Join("scenarios", providers()[0].Settings)
+	if _, err := realHashes(set); err == nil {
+		t.Error("no program and no error")
+	}
+	if err := os.Mkdir("bin", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(programPath(), []byte("abc"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const abc = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" // known from the standard
+	sums, err := realHashes(set)
+	if err != nil || sums.Aegis != abc || sums.Same || len(sums.Settings) != 64 {
+		t.Errorf("%+v, %v", sums, err)
 	}
 }
 
@@ -979,8 +1029,7 @@ func TestRealProgramStartsAndStops(t *testing.T) {
 			if portUsed("127.0.0.1:" + strconv.Itoa(cfg.Port)) {
 				t.Error("AEGIS is still running")
 			}
-			// Whether it is the published program is checked before a real run, not
-			// here: a later session may build another one.
+			// Which build it is does not matter here.
 			if sums, err := realHashes(set); err != nil || len(sums.Aegis) != 64 || len(sums.Settings) != 64 {
 				t.Errorf("no hashes: %v", err)
 			}

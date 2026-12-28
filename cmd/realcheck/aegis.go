@@ -22,7 +22,8 @@ import (
 )
 
 // publishedAegis is the hash of the AEGIS program that made the results in
-// results/comparison. The real runs must use the same program.
+// results/comparison. Any other build may be checked too. The result file has the
+// hash of the program that was used and says whether it was this one.
 const publishedAegis = "727187862f0733d975374c3f3619b9c4d34c3927ef96ce937c1d34990ff8bd43"
 
 // aegisLine is what is kept of AEGIS's log line about one request.
