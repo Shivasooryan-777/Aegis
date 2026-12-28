@@ -844,9 +844,27 @@ func TestOtherReasonsNotToRun(t *testing.T) {
 	}
 }
 
+// ownProject makes a temporary folder with the real settings files and no saved
+// runs, and moves the test there. The command looks for both below the folder it
+// is started in, so the runs in the real results/providers cannot change a test.
+func ownProject(t *testing.T) {
+	t.Helper()
+	folder := t.TempDir()
+	if err := os.Mkdir(filepath.Join(folder, "scenarios"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range providers() {
+		data := must(os.ReadFile(filepath.Join("..", "..", "scenarios", p.Settings)))(t)
+		if err := os.WriteFile(filepath.Join(folder, "scenarios", p.Settings), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Chdir(folder)
+}
+
 // The dry run works from the project folder, as for the user.
 func TestDryRun(t *testing.T) {
-	t.Chdir(filepath.Join("..", ".."))
+	ownProject(t)
 	for _, p := range providers() {
 		var out bytes.Buffer
 		noKey := func(name string) string {
@@ -864,8 +882,64 @@ func TestDryRun(t *testing.T) {
 	}
 }
 
+// After a run that missed one call, the dry run lists that call and no other.
+func TestDryRunListsOnlyWhatIsMissing(t *testing.T) {
+	for _, left := range []string{idShort, "hindi", idToolResult, idThinking} {
+		t.Run(left, func(t *testing.T) {
+			ownProject(t)
+			p := providers()[0]
+			d := &dayFile{Provider: p.Name, Day: "2026-12-01", Started: time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)}
+			var want []string
+			for _, c := range planFor(p, false) {
+				status := 200
+				switch c.ID {
+				case left:
+					status = 502
+				case idUnknownModel:
+					status = 404
+				}
+				d.Calls = append(d.Calls, callRecord{No: c.No, ID: c.ID, Ended: true, Outcome: &outcome{Status: status}})
+				// The result of a tool call cannot be sent without the call itself.
+				if c.ID == left || c.ID == idTools && left == idToolResult {
+					want = append(want, fmt.Sprintf("%d %s", c.No, c.ID))
+				}
+			}
+			d.Sent = len(d.Calls)
+			saved := store{folder: filepath.Join("results", "providers")} // below the temporary folder
+			if err := saved.create(d); err != nil {
+				t.Fatal(err)
+			}
+
+			var out bytes.Buffer
+			noKey := func(string) string { t.Error("the dry run read a key"); return "" }
+			if err := command(t.Context(), []string{"-provider", p.Name, "-dry-run", "-bodies"}, noKey, &out, io.Discard); err != nil {
+				t.Fatal(err)
+			}
+			var table, bodies []string // the calls listed in each of the two parts
+			for _, line := range strings.Split(out.String(), "\n") {
+				words := strings.Fields(line)
+				if rest, ok := strings.CutPrefix(line, "--- "); ok {
+					bodies = append(bodies, strings.TrimSpace(rest))
+				} else if len(words) > 5 && words[1] != "calls." {
+					if _, err := strconv.Atoi(words[0]); err == nil {
+						table = append(table, words[0]+" "+words[1])
+					}
+				}
+			}
+			if !slices.Equal(table, want) || !slices.Equal(bodies, want) {
+				t.Errorf("listed %v, in full %v, want %v", table, bodies, want)
+			}
+			for _, text := range []string{fmt.Sprintf("%d calls.", len(want)), "Earlier runs: 2026-12-01."} {
+				if !strings.Contains(out.String(), text) {
+					t.Errorf("%q is missing", text)
+				}
+			}
+		})
+	}
+}
+
 func TestCommandLine(t *testing.T) {
-	t.Chdir(filepath.Join("..", ".."))
+	ownProject(t)
 	for _, args := range [][]string{{}, {"-provider", "x"}, {"-provider", "groq", "more"}, {"-provider", "groq", "-rpm", "10"}, {"-provider", "groq", "-max", "3"},
 		{"-provider", "gemini"}, {"-provider", "groq"}} { // the last two: no limits, no key
 		if err := command(t.Context(), args, func(string) string { return "" }, io.Discard, io.Discard); err == nil {
