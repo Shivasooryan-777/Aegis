@@ -56,7 +56,7 @@ A package is a folder of Go code with one job. The four that make decisions (`sc
 | `internal/runguard` | Per-run budgets and loop detection | `Guard`, `Reservation`, `Budget`, `Rule` | Keep the text of tool calls after checking them |
 | `internal/jsonwalk` | Read a JSON body piece by piece without copying it | `Walker` | Refuse a body that the normal check accepts |
 | `internal/retry` | Retry allowance, waiting time, circuit breaker, and memory of requests that were never sent | `Allowance`, `Breaker`, `Outcome`, `Unsent` | Send anything itself, or see a request body: it is given a hash |
-| `internal/metrics` | Counters and the `/metrics` page | `Registry` | Use tenant or run names as unlimited labels |
+| `internal/metrics` | Counters, the text at `/metrics` and the page at `/status` | `Registry`, `Record` (one finished request), `Pages` | Use tenant or run names as unlimited labels, or change anything in AEGIS |
 | `internal/config` | Settings, defaults and checks at start-up | `Config` | Hold API keys |
 | `internal/hiresclock` | A fine-grained clock for the test tools, comparable between programs | none | Be used for AEGIS's decisions |
 | `cmd/mockprovider` | The simulated provider | `Provider`, `Scenario` | Share decision code with AEGIS, or a mistake could hide itself |
@@ -479,6 +479,24 @@ With one provider there is nowhere else to go, so an open breaker always refuses
 
 **Example,** with the breaker switched on. 200 originals have been sent, which earned 20 repeats, and 6 are used. The provider starts failing 80% of calls. After about 13 more results, half of the last 20 have failed and the breaker opens. New requests are refused for 3 s, then one chat request tests the provider. It fails, so the breaker opens for 3 s more. Once the provider recovers, two tests succeed and traffic returns.
 
+### 3.8 Metrics and the status page
+
+Built in Phase 5, Session 2. `results/METRICS.md` has the measured cost.
+
+- **Three addresses on the same port, for reading only:** `/metrics` (Prometheus text format), `/status` (a page for people) and `/status/data` (the numbers for that page). The page needs no internet, refreshes every 3 s and stops while its tab is hidden.
+- **One source.** When a request has ended, AEGIS makes one record. The log line and the counters both come from that record, so they cannot disagree. Each request is counted once, however it ended.
+- **Counting never harms a request.** It happens after the answer and the log line. If it crashes, the crash is caught and logged once, and `aegis_not_counted_total` says how many requests are missing.
+- **The number of rows is limited.** Every label comes from a fixed list. Tenants named under `tenants` or `run_rules` in the settings get their own rows, at most 50 of them. All others are `(other)`, and requests without a name are `(no name)`. That makes 415 to 615 rows. AEGIS warns at start-up if more than 50 are named.
+- **Never shown:** prompts, answers, keys, run IDs and error texts. Run IDs stay in the log.
+- **Last minute.** Seven slots of 10 s are used again in turn, so the memory does not grow. The page says that it covers the last 60 to 70 s.
+- **Percentiles are estimates.** AEGIS counts how many requests fall between two of 21 fixed steps, from 0.01 to 300 s. The page marks them with "about".
+- **Reading does not hold up requests.** The counters have a lock of their own. The scheduler's lock is held only to copy a few numbers, however many requests are waiting. Looking starts no request and changes neither the tokens nor the breaker.
+- **Limits for readers:** 4 at once, then 503. A reader that takes nothing loses its connection after 2 s. Readers do not count as app traffic or towards the 280 requests of section 3.1.
+- **Other websites are kept out.** The name in the address must be `127.0.0.1` or `localhost`, otherwise 403. That stops a website that points its own name to this computer. No answer carries a header that lets other sites read it, and the page cannot be shown inside another one.
+- **Two fields in the log since then:** `provider_ms` and `first_provider_ms`, the time of the last and of the earlier provider call.
+
+> **Go in plain words: lock or atomic counters?** An atomic counter is one number that many goroutines can raise safely without a lock. One request changes several numbers here, and a reader should see all of them or none. So the counters share one mutex, which is held for a very short time.
+
 ## 4. What the caller receives
 
 Refusals are JSON with a machine-readable `reason`. Final refusals also carry `x-should-retry: false`, which tells the OpenAI SDK not to try again.
@@ -490,7 +508,7 @@ Refusals are JSON with a machine-readable `reason`. Final refusals also carry `x
 |---|---|---|---|
 | Request is not valid | 400 `bad_request` | No | No |
 | Request asks for streaming | 400 `streaming_not_supported` | No | No |
-| Any other path or method | 404 `unsupported_path` | No | No |
+| Any other path or method, except the three pages of section 3.8 | 404 `unsupported_path` | No | No |
 | Body too large | 413 `too_large` | No | No |
 | Too many requests at once for the laptop's safety | 503 `safety_limit` | Yes | No |
 | AEGIS is stopping | 503 `stopping` | Yes | No |
@@ -530,7 +548,7 @@ This section becomes part of the README.
 2. **Batch jobs must be labelled** with `X-Aegis-Priority: batch`. Without a label they are treated like live chat and can slow down real users.
 3. Agents should send `X-Aegis-Priority: agent`, and one `X-Aegis-Run-Id` for each run. Without a run ID there is no run budget.
 
-Unlabelled requests count as `interactive`, so changing the base URL never slows live users. That default is a setting. Unlabelled requests are counted in the metrics by tenant and marked in the logs, so a forgotten batch job shows up.
+Unlabelled requests count as `interactive`, so changing the base URL never slows live users. That default is a setting. Unlabelled requests are counted in the metrics and marked in the logs, so a forgotten batch job shows up. Tenants named in the settings are counted one by one, all others together; the log has every name.
 
 **Setting the priority without changing the app's code.** Put the tenant's name in the base URL and give that tenant a priority in the settings file:
 
@@ -636,7 +654,7 @@ These are estimates. The tests decide.
 | 4. Agent budget | Main scenario for calls. Separate test with 4 calls at once and input estimates that are too low, for tokens | Phase 4, Session 1 |
 | 5. Loop detection | Table of conversations: grown messages, reordered arguments, 4 repeats then a change, same tool with new arguments. Then the main scenario | Phase 4, Session 1 |
 | 6. Retries | The provider counts request IDs it has seen before. Also reports breaker refusals and recovery time | Phase 4, Session 2 |
-| 7. Added delay | Light traffic, short and long conversations, timed with the Windows high-resolution counter | Phase 4, Session 3 |
+| 7. Added delay | Light traffic, short and long conversations, timed with the Windows high-resolution counter | Phase 4, Session 3. Again with the metrics: Phase 5, Session 2 |
 | 8. Batch progress | Main scenario: the provider's token counts and batch finishing times | Phase 4, Session 3 |
 
 Each decision package also has small tests with a hand-moved clock. The examples in section 3 become test cases. Three more are needed:
@@ -695,7 +713,11 @@ Each decision package also has small tests with a hand-moved clock. The examples
 - A run that is silent for 30 minutes and then goes on gets a fresh budget. Run IDs are trusted, so an agent that changes its ID also gets one, and a tenant that invents many IDs can fill the list of runs.
 - An agent that repeats a pair of calls is not caught by the loop check, also when both are in one message.
 - One AEGIS process. Budgets and queues are kept in memory and are lost on restart.
-- `POST /v1/chat/completions` is the one supported call. Others get 404.
+- `POST /v1/chat/completions` is the one supported call. Others get 404, except the pages of section 3.8.
+- **Delay with the metrics and the two fixes of Phase 5, Session 1:** p95 of 1.615 to 4.088 ms, against 1.618 to 2.295 ms published for the version before. The highest is much closer to the limit of 5 ms. The test cannot tell the metrics from the fixes, and the cause was not found.
+- **No page read met a request at the same moment in that test,** so what it does to such a request was not measured.
+- The counters are kept in memory and begin at zero when AEGIS starts.
+- Anyone who can use this computer can open the pages. There is no password.
 - No streaming for now.
 - One provider at a time, with no switching to a second.
 - Labels are trusted. An app can call itself `interactive`.
@@ -717,3 +739,10 @@ Agreed on 2026-12-26, after the simulations in section 3.7.
 
 7. The circuit breaker is off by default. It stays built, tested and available as a setting. The random extra on its `Retry-After` stays off too.
 8. `retry_limit` is temporary for agents, with a fixed `Retry-After` of 5 s, and final for chat and batch. A refused repeat stays a repeat.
+
+Agreed on 2026-12-28, for the metrics page.
+
+9. The pages use the same port as the apps, not a second one.
+10. Run IDs stay in the log and never appear in the metrics. Tenants not named in the settings are counted together.
+11. The safety limit stays at 280.
+12. Two fields are added to the log: `provider_ms` and `first_provider_ms`.
