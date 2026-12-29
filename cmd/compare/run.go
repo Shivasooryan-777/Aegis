@@ -62,6 +62,7 @@ type runRecord struct {
 	Failing   int               `json:"calls_while_the_provider_failed"` // that began from 70 to 90 s
 	Program   string            `json:"aegis_program,omitempty"`         // if it is not the usual one
 	Pages     *pageCheck        `json:"metrics_page,omitempty"`
+	Cap       *capPart          `json:"plain_cap,omitempty"` // it stood in AEGIS's place
 	loadedFor string            // the file name, when read back
 }
 
@@ -77,6 +78,7 @@ type runner struct {
 	settle         time.Duration   // for the last log lines
 	old            func() []string // programs that are still running
 	env            []string
+	more           []string // programs of this plan beside the usual ones
 
 	// Only for the plan in metrics.go.
 	every      time.Duration // between two looks at the pages
@@ -102,7 +104,7 @@ func stillRunning() []string {
 	if err != nil {
 		return []string{"unknown: the list of programs cannot be read"}
 	}
-	return slices.DeleteFunc(append(slices.Clone(programs), publishedAegis), func(name string) bool {
+	return slices.DeleteFunc(append(slices.Clone(programs), publishedAegis, plaincap), func(name string) bool {
 		return !bytes.Contains(bytes.ToLower(list), []byte(`"`+name+`.exe"`))
 	})
 }
@@ -187,7 +189,12 @@ func (c *child) waitFor(ctx context.Context, address string) error {
 // startAegis starts AEGIS and checks its start-up log. If it returns an error,
 // AEGIS is not running.
 func (r *runner) startAegis(ctx context.Context, program, settings, logPath string) (*child, map[string]any, error) {
-	c, err := r.start(program, logPath, "-config", filepath.Join(r.scenarios, settings))
+	return r.startProxy(ctx, program, logPath, startUp(settings), "-config", filepath.Join(r.scenarios, settings))
+}
+
+// startProxy starts AEGIS or the plain cap. want is what it must log at its start.
+func (r *runner) startProxy(ctx context.Context, program, logPath string, want map[string]any, args ...string) (*child, map[string]any, error) {
+	c, err := r.start(program, logPath, args...)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -197,7 +204,7 @@ func (r *runner) startAegis(ctx context.Context, program, settings, logPath stri
 	}
 	first, _, err := readLogFile(logPath)
 	if err == nil {
-		if wrong := checkStartUp(first, settings); len(wrong) > 0 {
+		if wrong := compareStartUp(first, want); len(wrong) > 0 {
 			err = errors.New(strings.Join(wrong, "; "))
 		}
 	}
@@ -244,7 +251,7 @@ func checkPower(p power, try bool) error {
 
 func (r *runner) hashes(j job) (map[string]string, error) {
 	paths := map[string]string{"scenario": filepath.Join(r.scenarios, "main.json")}
-	for _, name := range programs {
+	for _, name := range append(slices.Clone(programs), r.more...) {
 		paths[name] = r.program(name)
 	}
 	if j.Old {
@@ -389,12 +396,18 @@ func (r *runner) do(ctx context.Context, j job, again, try bool, earlier []runRe
 	if err := mock.waitFor(ctx, r.provider); err != nil {
 		return err
 	}
-	var aegis *child
+	var aegis *child // or the plain cap
 	aegisLog := filepath.Join(raw, "aegis.log")
-	if j.Settings != "" {
-		if aegis, rec.StartUp, err = r.startAegis(ctx, program, j.Settings, aegisLog); err != nil {
-			return fmt.Errorf("nothing was sent: %w", err)
-		}
+	if j.Cap {
+		aegisLog, rec.Cap = filepath.Join(raw, plaincap+".log"), &capPart{}
+		aegis, rec.Cap.StartUp, err = r.startCap(ctx, j, aegisLog)
+	} else if j.Settings != "" {
+		aegis, rec.StartUp, err = r.startAegis(ctx, program, j.Settings, aegisLog)
+	}
+	if err != nil {
+		return fmt.Errorf("nothing was sent: %w", err)
+	}
+	if aegis != nil {
 		defer aegis.stop()
 	}
 
@@ -424,8 +437,10 @@ func (r *runner) do(ctx context.Context, j job, again, try bool, earlier []runRe
 	add(sendErr != nil && ctx.Err() == nil, fmt.Sprint(sendErr))
 	if ctx.Err() == nil {
 		add(mock.hasEnded(), "the simulated provider ended by itself")
-		rec.Crashed = aegis != nil && aegis.hasEnded()
+		ended := aegis != nil && aegis.hasEnded()
+		rec.Crashed = ended && !j.Cap
 		add(rec.Crashed, "AEGIS ended by itself")
+		add(ended && j.Cap, "the plain cap ended by itself")
 		if sendErr != nil && !mock.hasEnded() && r.nothingArrived() {
 			return errors.Join(fmt.Errorf("nothing was sent: %w", sendErr), os.Remove(path))
 		}
@@ -464,7 +479,7 @@ func (r *runner) beforeStart(ctx context.Context, rec runRecord, earlier []runRe
 	if len(earlier) == 0 {
 		return nil
 	}
-	for _, name := range append([]string{"scenario"}, programs...) {
+	for _, name := range slices.Concat([]string{"scenario"}, programs, r.more) {
 		for _, old := range earlier { // the oldest is first
 			if name == "aegis" && old.Program != rec.Program {
 				continue // two versions of AEGIS take turns
@@ -495,10 +510,12 @@ func (r *runner) sendTraffic(ctx context.Context, j job, rec *runRecord) error {
 	defer cancel()
 	args := append(slices.Clone(j.Traffic), "-scenario", filepath.Join(r.scenarios, "main.json"), "-seed", fmt.Sprint(j.Seed),
 		"-provider", "http://"+r.provider, "-laptop", r.laptop, "-out", r.out)
-	if j.Kind != kindDelay {
+	if j.Note != "" {
+		args = append(args, "-note", j.Note)
+	} else if j.Kind != kindDelay {
 		args = append(args, "-note", map[bool]string{false: "comparison: ", true: "metrics page: "}[j.Shots]+j.Name)
 	}
-	if j.Settings != "" {
+	if j.proxied() {
 		args = append(args, "-target", "http://"+r.aegis)
 	}
 	cmd := exec.CommandContext(limited, r.program("loadgen"), args...)
@@ -580,12 +597,16 @@ func (r *runner) readBack(j job, rec *runRecord, raw, aegisLog string) {
 			rec.Failing++
 		}
 	}
-	if j.Settings == "" {
+	if !j.proxied() {
 		return
 	}
 	_, lines, err := readLogFile(aegisLog)
 	if err != nil {
-		add("AEGIS's log could not be read")
+		add(j.named("AEGIS's log could not be read"))
+		return
+	}
+	if j.Cap {
+		add(rec.Cap.compare(j, lines, seen.Records)...)
 		return
 	}
 	records := seen.Records

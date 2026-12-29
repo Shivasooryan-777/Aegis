@@ -41,7 +41,14 @@ type job struct {
 	Old   bool // use the published program, which has no metrics
 	Watch bool // read the pages during the run
 	Shots bool // say when to take a screenshot
+
+	// Only for the plan in plaincap.go.
+	Cap  bool   // the plain cap stands where AEGIS stands in the other runs
+	Note string // for the load generator's file, instead of the usual note
 }
+
+// proxied says whether the traffic goes through AEGIS or the plain cap.
+func (j job) proxied() bool { return j.Settings != "" || j.Cap }
 
 func newJob(name, kind string, seed uint64, part string) job {
 	j := job{Name: name, Kind: kind, Seed: seed, Part: part, Provider: []string{"-time-limit", "4m"}}

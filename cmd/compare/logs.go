@@ -58,7 +58,7 @@ func readLog(from io.Reader) (first map[string]any, lines []logLine, err error) 
 		if err := json.Unmarshal(s.Bytes(), &l); err != nil {
 			return first, lines, fmt.Errorf("a line of AEGIS's log cannot be read: %w", err)
 		}
-		if l.Msg == "aegis started" {
+		if l.Msg == "aegis started" || l.Msg == "plaincap starts" {
 			first = map[string]any{}
 			if err := json.Unmarshal(s.Bytes(), &first); err != nil {
 				return nil, nil, err
@@ -72,10 +72,14 @@ func readLog(from io.Reader) (first map[string]any, lines []logLine, err error) 
 
 // checkStartUp compares the start-up line with what the settings file must give.
 func checkStartUp(got map[string]any, settings string) []string {
+	return compareStartUp(got, startUp(settings))
+}
+
+func compareStartUp(got, want map[string]any) []string {
 	if got == nil {
 		return []string{"AEGIS did not log its settings"}
 	}
-	want, seen := startUp(settings), maps.Clone(got)
+	seen := maps.Clone(got)
 	for _, name := range []string{"time", "level", "msg", "address"} {
 		delete(seen, name)
 	}

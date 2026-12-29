@@ -88,18 +88,21 @@ const (
 func (r *result) chat(part chatPart) []chatRequest {
 	var list []chatRequest
 	for _, c := range r.Chat {
-		in := partLate
-		switch {
-		case c.Scheduled >= r.Scenario.BadFrom && c.Scheduled < r.Scenario.BadTo:
-			in = partBad
-		case c.Scheduled < r.Scenario.CountBefore:
-			in = partCounted
-		}
-		if in == part {
+		if r.partOf(c) == part {
 			list = append(list, c)
 		}
 	}
 	return list
+}
+
+func (r *result) partOf(c chatRequest) chatPart {
+	switch {
+	case c.Scheduled >= r.Scenario.BadFrom && c.Scheduled < r.Scenario.BadTo:
+		return partBad
+	case c.Scheduled < r.Scenario.CountBefore:
+		return partCounted
+	}
+	return partLate
 }
 
 func countEnds(list []chatRequest, end string) int {
@@ -621,8 +624,12 @@ func readResult(path string) (*result, error) {
 }
 
 func loadSet(folder string, records []runRecord) (*runSet, error) {
-	s := &runSet{seeds: []uint64{1, 2, 3}}
-	for _, j := range plan() {
+	return loadPlan(folder, records, plan(), 1, 2, 3)
+}
+
+func loadPlan(folder string, records []runRecord, list []job, seeds ...uint64) (*runSet, error) {
+	s := &runSet{seeds: seeds}
+	for _, j := range list {
 		rec := usable(records, j.Name)
 		if rec == nil || j.Kind == kindDelay {
 			continue
@@ -679,6 +686,9 @@ func writeRuns(w io.Writer, records []runRecord) {
 		}
 		if rec.Calls != nil {
 			sent = fmt.Sprintf("%d / %d / %d", rec.Calls.Logged, rec.Calls.Counted, rec.Calls.Extra)
+		}
+		if rec.Cap != nil {
+			sent = fmt.Sprintf("%d / %d / %d", rec.Cap.Calls.Logged, rec.Cap.Calls.Counted, rec.Cap.Calls.Extra)
 		}
 		writeRow(w, []string{name, rec.Started.Format("2006-01-02 15:04:05"), fmt.Sprint(rec.Valid), problems,
 			fmt.Sprintf("%d%%, %d%%", rec.Before.Charge, rec.After.Charge), fmt.Sprintf("%.2f to %.2f ms", rec.OffRules.Least, rec.OffRules.Most), sent})

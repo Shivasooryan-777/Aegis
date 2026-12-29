@@ -21,7 +21,11 @@ compare tables               tables from results/comparison
 compare known                check the tables against figures that were reported before
 compare metrics list         the same for the runs with the metrics page (results/metrics)
 compare metrics run <name> [-again]
-compare metrics tables`
+compare metrics tables
+compare plaincap list        the same for the runs with a plain cap on calls (results/plaincap)
+compare plaincap run <name> [-again]
+compare plaincap try         10 s through the plain cap with seed 101
+compare plaincap tables`
 
 func main() {
 	// Ctrl+C cancels this context. The run then ends, and every program that
@@ -39,6 +43,9 @@ func command(ctx context.Context, args []string, out io.Writer) error {
 	r := newRunner(out)
 	if len(args) > 0 && args[0] == "metrics" {
 		return metricsCommand(ctx, args[1:], out)
+	}
+	if len(args) > 0 && args[0] == "plaincap" {
+		return capCommand(ctx, args[1:], out)
 	}
 	switch {
 	case len(args) == 1 && args[0] == "list":
