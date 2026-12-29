@@ -29,3 +29,29 @@ func TestTokenTankDescribesTheRealTank(t *testing.T) {
 		}
 	}
 }
+
+// Someone who only looks sees what Level would say, and changes nothing.
+func TestPeek(t *testing.T) {
+	now := time.Unix(1000, 0)
+	b, err := New(Settings{TokensPerMinute: 60_000, TokenStock: 10_000, StartPercent: 50}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := *b.tokens
+	if got := b.Peek(now.Add(2 * time.Second)); got != 7000 {
+		t.Errorf("%d tokens, want 7000", got)
+	}
+	if *b.tokens != before {
+		t.Error("looking changed the stock")
+	}
+	if got := b.Level(now.Add(2 * time.Second)); got != 7000 {
+		t.Errorf("Level says %d", got)
+	}
+	off, err := New(Settings{}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := off.Peek(now); got != 0 {
+		t.Errorf("without a budget: %d", got)
+	}
+}

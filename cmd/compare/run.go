@@ -60,6 +60,8 @@ type runRecord struct {
 	Log       *logSummary       `json:"aegis_log,omitempty"`
 	OffRules  offRules          `json:"provider_off_its_rules"`
 	Failing   int               `json:"calls_while_the_provider_failed"` // that began from 70 to 90 s
+	Program   string            `json:"aegis_program,omitempty"`         // if it is not the usual one
+	Pages     *pageCheck        `json:"metrics_page,omitempty"`
 	loadedFor string            // the file name, when read back
 }
 
@@ -75,6 +77,11 @@ type runner struct {
 	settle         time.Duration   // for the last log lines
 	old            func() []string // programs that are still running
 	env            []string
+
+	// Only for the plan in metrics.go.
+	every      time.Duration // between two looks at the pages
+	leastLooks int           // in a part of the delay test
+	openPage   time.Duration // for opening the page before the traffic starts
 }
 
 func newRunner(print io.Writer) *runner {
@@ -83,7 +90,7 @@ func newRunner(print io.Writer) *runner {
 	})
 	return &runner{bin: "bin", scenarios: "scenarios", out: filepath.Join("results", "comparison"), raw: filepath.Join(".cache", "compare"),
 		aegis: "127.0.0.1:8080", provider: "127.0.0.1:8090", laptop: "Asus TUF A15", print: print, pause: pauseBetween, settle: time.Second,
-		old: stillRunning, env: env}
+		old: stillRunning, env: env, every: 3 * time.Second, leastLooks: 30, openPage: 20 * time.Second}
 }
 
 // stillRunning asks Windows for its list of programs.
@@ -95,7 +102,7 @@ func stillRunning() []string {
 	if err != nil {
 		return []string{"unknown: the list of programs cannot be read"}
 	}
-	return slices.DeleteFunc(slices.Clone(programs), func(name string) bool {
+	return slices.DeleteFunc(append(slices.Clone(programs), publishedAegis), func(name string) bool {
 		return !bytes.Contains(bytes.ToLower(list), []byte(`"`+name+`.exe"`))
 	})
 }
@@ -179,8 +186,8 @@ func (c *child) waitFor(ctx context.Context, address string) error {
 
 // startAegis starts AEGIS and checks its start-up log. If it returns an error,
 // AEGIS is not running.
-func (r *runner) startAegis(ctx context.Context, settings, logPath string) (*child, map[string]any, error) {
-	c, err := r.start("aegis", logPath, "-config", filepath.Join(r.scenarios, settings))
+func (r *runner) startAegis(ctx context.Context, program, settings, logPath string) (*child, map[string]any, error) {
+	c, err := r.start(program, logPath, "-config", filepath.Join(r.scenarios, settings))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -235,13 +242,16 @@ func checkPower(p power, try bool) error {
 	return fmt.Errorf("a comparison run needs the laptop to be plugged in (plugged in: %s, battery %d%%)", p.PluggedIn, p.Charge)
 }
 
-func (r *runner) hashes(settings string) (map[string]string, error) {
+func (r *runner) hashes(j job) (map[string]string, error) {
 	paths := map[string]string{"scenario": filepath.Join(r.scenarios, "main.json")}
 	for _, name := range programs {
 		paths[name] = r.program(name)
 	}
-	if settings != "" {
-		paths["aegis settings"] = filepath.Join(r.scenarios, settings)
+	if j.Old {
+		paths["aegis"] = r.program(publishedAegis)
+	}
+	if j.Settings != "" {
+		paths["aegis settings"] = filepath.Join(r.scenarios, j.Settings)
 	}
 	list := map[string]string{}
 	for name, path := range paths {
@@ -346,13 +356,17 @@ func (r *runner) runPlanned(ctx context.Context, name string, again bool) error 
 // do makes one run with programs that are started for it and stopped after it.
 func (r *runner) do(ctx context.Context, j job, again, try bool, earlier []runRecord) (err error) {
 	rec := runRecord{Name: j.Name, Kind: j.Kind, Seed: j.Seed, Part: j.Part, Again: again, Settings: j.Settings, Problems: []string{}}
+	program := "aegis"
+	if j.Old {
+		program, rec.Program = publishedAegis, publishedAegis
+	}
 	if rec.Before, err = r.readPower(); err != nil {
 		return err
 	}
 	if err := checkPower(rec.Before, try); err != nil {
 		return err
 	}
-	if rec.Hashes, err = r.hashes(j.Settings); err != nil {
+	if rec.Hashes, err = r.hashes(j); err != nil {
 		return err
 	}
 	if err := r.beforeStart(ctx, rec, earlier); err != nil {
@@ -378,7 +392,7 @@ func (r *runner) do(ctx context.Context, j job, again, try bool, earlier []runRe
 	var aegis *child
 	aegisLog := filepath.Join(raw, "aegis.log")
 	if j.Settings != "" {
-		if aegis, rec.StartUp, err = r.startAegis(ctx, j.Settings, aegisLog); err != nil {
+		if aegis, rec.StartUp, err = r.startAegis(ctx, program, j.Settings, aegisLog); err != nil {
 			return fmt.Errorf("nothing was sent: %w", err)
 		}
 		defer aegis.stop()
@@ -398,7 +412,9 @@ func (r *runner) do(ctx context.Context, j job, again, try bool, earlier []runRe
 	}
 	rec.Problems = []string{}
 
+	stopWatching := r.beside(ctx, j)
 	sendErr := r.sendTraffic(ctx, j, &rec)
+	rec.Pages = stopWatching()
 	add := func(bad bool, text string) {
 		if bad {
 			rec.Problems = append(rec.Problems, text)
@@ -415,6 +431,11 @@ func (r *runner) do(ctx context.Context, j job, again, try bool, earlier []runRe
 		}
 		time.Sleep(r.settle)
 		r.readBack(j, &rec, raw, aegisLog)
+		if rec.Pages != nil {
+			add(j.Watch && rec.Pages.Looks < r.leastLooks, fmt.Sprintf("the pages were read %d times, fewer than %d", rec.Pages.Looks, r.leastLooks))
+			add(rec.Pages.Failed > 0, fmt.Sprintf("the pages could not be read %d times", rec.Pages.Failed))
+			rec.Problems = append(rec.Problems, r.checkCounters(rec.Pages, raw, aegisLog)...)
+		}
 	}
 	rec.Ended = time.Now().UTC()
 	rec.After, err = r.readPower()
@@ -444,8 +465,14 @@ func (r *runner) beforeStart(ctx context.Context, rec runRecord, earlier []runRe
 		return nil
 	}
 	for _, name := range append([]string{"scenario"}, programs...) {
-		if rec.Hashes[name] != earlier[0].Hashes[name] {
-			return fmt.Errorf("%s has changed since the first run", name)
+		for _, old := range earlier { // the oldest is first
+			if name == "aegis" && old.Program != rec.Program {
+				continue // two versions of AEGIS take turns
+			}
+			if rec.Hashes[name] != old.Hashes[name] {
+				return fmt.Errorf("%s has changed since the first run", name)
+			}
+			break
 		}
 	}
 	last := slices.MaxFunc(earlier, func(a, b runRecord) int { return a.Ended.Compare(b.Ended) })
@@ -469,7 +496,7 @@ func (r *runner) sendTraffic(ctx context.Context, j job, rec *runRecord) error {
 	args := append(slices.Clone(j.Traffic), "-scenario", filepath.Join(r.scenarios, "main.json"), "-seed", fmt.Sprint(j.Seed),
 		"-provider", "http://"+r.provider, "-laptop", r.laptop, "-out", r.out)
 	if j.Kind != kindDelay {
-		args = append(args, "-note", "comparison: "+j.Name)
+		args = append(args, "-note", map[bool]string{false: "comparison: ", true: "metrics page: "}[j.Shots]+j.Name)
 	}
 	if j.Settings != "" {
 		args = append(args, "-target", "http://"+r.aegis)
@@ -597,7 +624,7 @@ func (r *runner) checkSettings(ctx context.Context) error {
 	usual := startUp(settingsMain)
 	for _, settings := range []string{settingsMain, settingsCancel, settingsBreak, settingsLarge} {
 		log := filepath.Join(r.raw, "settings-"+strings.TrimSuffix(settings, ".json")+".log")
-		c, first, err := r.startAegis(ctx, settings, log)
+		c, first, err := r.startAegis(ctx, "aegis", settings, log)
 		if err != nil {
 			return fmt.Errorf("%s: %w", settings, err)
 		}

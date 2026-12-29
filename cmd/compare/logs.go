@@ -45,6 +45,7 @@ type providerRecord struct {
 	Stop    int64  `json:"stop_ns"`
 	Outcome string `json:"outcome"`
 	Status  int    `json:"status"`
+	Input   int    `json:"input_tokens"`
 	Output  int    `json:"output_tokens"`
 }
 

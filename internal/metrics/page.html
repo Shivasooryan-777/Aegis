@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AEGIS status</title>
+<link rel="icon" href="data:,">
+<style>
+:root {
+  color-scheme: light dark;
+  --back: #f6f7f8; --card: #ffffff; --ink: #1b1f24; --soft: #59636e; --line: #d9dee3; --warn-back: #fff1d6; --warn-ink: #5c3b00;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --back: #14171a; --card: #1d2125; --ink: #e8ebee; --soft: #a3adb7; --line: #343b42; --warn-back: #46350f; --warn-ink: #ffe3a8; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; padding: 1.25rem 1rem 3rem; background: var(--back); color: var(--ink); font: 1rem/1.45 system-ui, sans-serif; }
+main, header { max-width: 60rem; margin: 0 auto; }
+header { display: flex; flex-wrap: wrap; gap: .25rem 1rem; align-items: baseline; justify-content: space-between; }
+h1 { font-size: 1.35rem; margin: 0; }
+h2 { font-size: 1.1rem; margin: 0 0 .75rem; }
+h3 { font-size: 1rem; margin: 1.25rem 0 .25rem; }
+section { background: var(--card); border: 1px solid var(--line); border-radius: .5rem; padding: 1rem; margin-top: 1rem; }
+p { margin: .5rem 0; }
+small, .soft { color: var(--soft); font-size: .875rem; }
+#state { margin: 0; color: var(--soft); }
+#state.old { background: var(--warn-back); color: var(--warn-ink); padding: .25rem .6rem; border-radius: .35rem; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); gap: .75rem 1.25rem; margin: 0; }
+.tiles div { display: flex; flex-direction: column; }
+.tiles dt { order: 1; font-weight: 600; }
+.tiles dd { margin: 0; order: 2; }
+.tiles dd.big { order: 0; font-size: 1.45rem; line-height: 1.2; font-variant-numeric: tabular-nums; }
+.wide { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; margin-top: .75rem; }
+th, td { text-align: right; padding: .4rem .6rem; border-top: 1px solid var(--line); vertical-align: top; font-variant-numeric: tabular-nums; white-space: nowrap; }
+th { font-weight: 600; }
+thead th { border-top: 0; vertical-align: bottom; white-space: normal; }
+th:first-child { text-align: left; white-space: normal; min-width: 9rem; padding-left: 0; font-weight: 400; }
+thead th:first-child { font-weight: 600; }
+th small { display: block; }
+</style>
+</head>
+<body>
+<header>
+  <h1>AEGIS status</h1>
+  <p id="state">Loading</p>
+</header>
+<main id="main" hidden>
+  <section>
+    <h2>Live chat</h2>
+    <dl class="tiles" id="chat"></dl>
+    <div class="wide"><table id="chatTable"></table></div>
+  </section>
+  <section>
+    <h2>Agents and batch</h2>
+    <dl class="tiles" id="others"></dl>
+    <div class="wide"><table id="othersTable"></table></div>
+  </section>
+  <section>
+    <h2>Refused, and why</h2>
+    <p class="soft">Requests that got an error from AEGIS itself. The word below each line is the reason in the log.</p>
+    <div class="wide"><table id="refusals"></table></div>
+  </section>
+  <section>
+    <h2>Provider</h2>
+    <dl class="tiles" id="provider"></dl>
+    <div class="wide"><table id="results"></table></div>
+    <h3>After a failed call</h3>
+    <p class="soft">AEGIS can try a failed call once more.</p>
+    <div class="wide"><table id="seconds"></table></div>
+    <h3>Connection failures</h3>
+    <div class="wide"><table id="failures"></table></div>
+  </section>
+  <section>
+    <h2>Tenants</h2>
+    <p class="soft">Only tenants named in the settings file have their own line. (no name): the app gave none. (other): every other name, counted together.</p>
+    <div class="wide"><table id="tenants"></table></div>
+  </section>
+  <section>
+    <h2>About these numbers</h2>
+    <p id="started"></p>
+    <p id="minute"></p>
+    <p>Times marked "about" are estimates. AEGIS only counts how many requests fell between two steps, such as 1 and 1.5 s, and works out the rest.</p>
+    <p>A dash means that there is nothing to show, or that AEGIS counts this only since the start.</p>
+    <p>Numbers are added when a request ends. One that is still waiting shows under "waiting now".</p>
+    <p id="missing" hidden></p>
+  </section>
+</main>
+<script>
+"use strict";
+const every = 3000;
+const byId = id => document.getElementById(id);
+let last = 0;      // when the newest numbers arrived
+let timer = 0;
+let asking = false;
+
+// All text goes in with textContent, so a name can never become part of the page.
+function make(tag, text, inside) {
+  const e = document.createElement(tag);
+  if (text !== undefined) e.textContent = text;
+  if (inside) e.append(...inside);
+  return e;
+}
+
+function tiles(id, list) {
+  byId(id).replaceChildren(...list.map(([label, value, note]) => {
+    const big = make("dd", String(value));
+    big.className = "big";
+    return make("div", undefined, [make("dt", label), big, make("dd", undefined, [make("small", note)])]);
+  }));
+}
+
+// A table has a head and rows. The label of a row is [text, short explanation].
+function table(id, head, rows, empty) {
+  const t = byId(id);
+  if (!rows.length) {
+    t.replaceChildren(make("tbody", undefined, [make("tr", undefined, [make("th", empty)])]));
+    return;
+  }
+  const column = text => { const th = make("th", text); th.scope = "col"; return th; };
+  const line = ([[label, note], ...cells]) => {
+    const th = make("th", label);
+    th.scope = "row";
+    if (note) th.append(make("small", note));
+    return make("tr", undefined, [th, ...cells.map(c => make("td", c === "" ? "–" : String(c)))]);
+  };
+  t.replaceChildren(make("thead", undefined, [make("tr", undefined, head.map(column))]), make("tbody", undefined, rows.map(line)));
+}
+
+function periodRows(columns) {
+  const row = (label, note, value) => [[label, note], ...columns.map(value)];
+  return [
+    row("Requests", "all that have ended", c => c.requests),
+    row("Answered", "the app got a good answer", c => c.answered),
+    row("Failed at the provider", "the app got the provider's error, or only part of an answer", c => c.errors),
+    row("Refused by AEGIS", "see the reasons below", c => c.refused),
+    row("Left", "the client went away before its reply", c => c.left),
+    row("Time to an answer, half", "50% of the good answers were faster", c => c.answer.half),
+    row("Time to an answer, 95%", "95% of the good answers were faster", c => c.answer.most),
+    row("Waiting in AEGIS, 95%", "95% waited less; part of the time above", c => c.wait.most),
+    row("Provider's time, 95%", "95% of single calls were faster", c => c.provider.most),
+  ];
+}
+
+function show(d) {
+  const [chat, agents, batch] = d.groups;
+  const orNone = text => text || "none";
+  tiles("chat", [
+    ["Time to an answer, half", orNone(chat.minute.answer.half), "half of the good answers in the last minute were faster"],
+    ["Time to an answer, 95%", orNone(chat.minute.answer.most), "95% of the good answers in the last minute were faster"],
+    ["Waiting in AEGIS, 95%", orNone(chat.minute.wait.most), "95% of chat in the last minute waited less"],
+    ["Waiting now", chat.waiting, chat.waiting ? "the oldest for " + chat.longest_wait : "chat requests in the queue"],
+    ["Refused", chat.minute.refused, "chat requests that AEGIS turned away in the last minute"],
+  ]);
+  const extra = group => [
+    ["Tokens used", "counted by the provider", group.tokens_used],
+    ["Tokens held back", "for calls whose use is not known", group.tokens_kept],
+    ["Sent again by the app", "", group.repeats],
+    ["Left before sending", "nothing was sent to the provider", group.left_before_sending],
+    ["Left after sending", "", group.left_after_sending],
+  ];
+  const chatExtra = extra(chat).map(([label, note, n]) => [[label, note], "", n]);
+  table("chatTable", ["Live chat", "Last minute", "Since start"], [...periodRows([chat.minute, chat.total]), ...chatExtra]);
+
+  tiles("others", [
+    ["Agents waiting now", agents.waiting, agents.waiting ? "the oldest for " + agents.longest_wait : "agent requests in the queue"],
+    ["Batch waiting now", batch.waiting, batch.waiting ? "the oldest for " + batch.longest_wait : "batch requests in the queue"],
+    ["Calls in progress", agents.calls + " and " + batch.calls, "agents and batch, at the provider now"],
+  ]);
+  const batchExtra = extra(batch);
+  table("othersTable", ["", "Agents, last minute", "Agents, since start", "Batch, last minute", "Batch, since start"], [
+    ...periodRows([agents.minute, agents.total, batch.minute, batch.total]),
+    ...extra(agents).map(([label, note, n], i) => [[label, note], "", n, "", batchExtra[i][2]]),
+  ]);
+
+  table("refusals", ["Reason", "Last minute", "Since start", "Of those, chat"],
+    d.refusals.map(r => [[r.words, r.reason], r.minute, r.total, r.chat]), "Nothing has been refused since the start.");
+
+  const p = d.provider;
+  const breaker = { off: "switched off in the settings", closed: "calls go through", open: "calls are held back, the provider is failing", testing: "trying single calls" };
+  tiles("provider", [
+    ["Calls in progress", p.calls_now + " of " + p.places, p.places_kept + " places are kept for chat"],
+    ["Tokens in stock", p.token_stock ? p.tokens + " of " + p.token_stock : "off", p.token_stock ? "may be used now; refills all the time" : "the token budget is switched off"],
+    ["Pause", p.pause || "none", "after the provider says there were too many requests"],
+    ["Breaker", p.breaker, breaker[p.breaker] || ""],
+    ["In AEGIS now", p.requests + " of " + p.most_requests, "requests being handled, and the safety limit"],
+  ]);
+  table("results", ["Calls sent to the provider", "Last minute", "Since start"], p.results.map(r => [[r.words], r.minute, r.total]));
+  table("seconds", ["What AEGIS did", "Since start"], p.second_tries.map(r => [[r.words], r.total]), "No call that failed could have been tried again.");
+  table("failures", ["What happened", "Since start"], p.failures.map(r => [[r.words], r.total]), "None since the start.");
+  table("tenants", ["Tenant", "Passed on", "Refused", "Left", "No priority label"],
+    d.tenants.map(t => [[t.name], t.passed_on, t.refused, t.left, t.no_label]));
+
+  byId("started").textContent = "AEGIS was started on " + new Date(d.started).toLocaleString() + ", " + d.running + " ago. All numbers since the start began at zero then.";
+  byId("minute").textContent = "\"Last minute\" is counted in steps of 10 s, so it covers the last 60 to 70 s. Just now it covers " + d.minute_covers_s + " s.";
+  byId("missing").hidden = !d.not_counted;
+  byId("missing").textContent = d.not_counted + " requests are missing here, because counting them failed. They are in the log.";
+  byId("main").hidden = false;
+}
+
+function tell(text, old) {
+  byId("state").textContent = text;
+  byId("state").className = old ? "old" : "";
+}
+
+async function refresh() {
+  clearTimeout(timer);
+  if (document.hidden || asking) return; // it starts again when the tab is shown
+  asking = true;
+  try {
+    const reply = await fetch("/status/data", { cache: "no-store", signal: AbortSignal.timeout(2500) });
+    if (!reply.ok) throw new Error();
+    show(await reply.json());
+    last = Date.now();
+    tell("Updated " + new Date(last).toLocaleTimeString() + ", every 3 s", false);
+  } catch {
+    tell(last ? "AEGIS does not answer. These numbers are " + Math.round((Date.now() - last) / 1000) + " s old." : "AEGIS does not answer.", true);
+  }
+  asking = false;
+  timer = setTimeout(refresh, every);
+}
+
+document.addEventListener("visibilitychange", refresh);
+refresh();
+</script>
+</body>
+</html>

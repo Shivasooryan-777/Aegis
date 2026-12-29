@@ -142,6 +142,17 @@ func (b *Budget) Level(now time.Time) int {
 	return int(b.tokens.level)
 }
 
+// Peek is Level for someone who only looks: it works on a copy, so nothing about
+// the budget changes.
+func (b *Budget) Peek(now time.Time) int {
+	if b.tokens == nil {
+		return 0
+	}
+	seen := *b.tokens
+	seen.refill(now)
+	return int(seen.level)
+}
+
 // tank refills steadily up to its size. It only stores a level and a time, and
 // works out the refill when someone looks. All methods accept a nil tank, which
 // is one without a limit.

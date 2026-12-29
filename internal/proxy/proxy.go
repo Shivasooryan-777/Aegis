@@ -22,6 +22,7 @@ import (
 
 	"github.com/Shivasooryan-777/Aegis/internal/budget"
 	"github.com/Shivasooryan-777/Aegis/internal/config"
+	"github.com/Shivasooryan-777/Aegis/internal/metrics"
 	"github.com/Shivasooryan-777/Aegis/internal/retry"
 	"github.com/Shivasooryan-777/Aegis/internal/runguard"
 	"github.com/Shivasooryan-777/Aegis/internal/scheduler"
@@ -52,6 +53,9 @@ type Server struct {
 	replyTime time.Duration
 	calls     context.Context // cancelled when AEGIS stops
 	atOnce    atomic.Int64
+	pages     *metrics.Pages       // /metrics and the page for people
+	count     func(metrics.Record) // adds one request to the counters
+	uncounted atomic.Int64         // requests for which that crashed
 }
 
 // New prepares a Server. Cancelling calls ends every provider call.
@@ -96,9 +100,12 @@ func New(calls context.Context, cfg config.Config, log *slog.Logger) (*Server, e
 		return nil, err
 	}
 	transport := newTransport(cfg)
-	return &Server{cfg: cfg, log: log, target: target, transport: transport, sender: transport,
+	counters := metrics.New(namedTenants(cfg), time.Now)
+	s := &Server{cfg: cfg, log: log, target: target, transport: transport, sender: transport,
 		queue: queue, budget: limits, runs: runs, repeats: repeats, unsent: unsent, prints: newFingerprinter(),
-		random: rand.Float64, stopping: make(chan struct{}), replyTime: replyTimeout, calls: calls}, nil
+		random: rand.Float64, stopping: make(chan struct{}), replyTime: replyTimeout, calls: calls, count: counters.Count}
+	s.pages = metrics.NewPages(counters, s.moment)
+	return s, nil
 }
 
 // StopQueue answers every waiting request and starts no new calls. Calls that
@@ -142,6 +149,7 @@ type result struct {
 	firstStatus    int
 	firstErrorCode int    // of an error in a 200
 	firstFailure   string // of the connection
+	firstTook      time.Duration
 }
 
 // try is what happened to one try. A second try starts with a new one.
@@ -163,10 +171,15 @@ type try struct {
 	failure        string        // of the connection; empty if AEGIS or the client ended the call
 	reused         bool          // the connection had served an earlier call
 	idle           time.Duration // how long it had been unused before
+	took           time.Duration // the call, whatever came of it
 }
 
 // ServeHTTP handles one request. Go runs it in a new goroutine each time.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if s.pages.Has(r.URL.Path) { // not from an app, so it is neither logged nor counted
+		s.pages.ServeHTTP(w, r)
+		return
+	}
 	start := time.Now()
 	reply := &trackedWriter{ResponseWriter: w}
 	res := result{try: try{call: "not_sent"}, deadline: start}
@@ -197,29 +210,29 @@ func (s *Server) logResult(res *result, start time.Time) {
 	case res.usageCut || res.settled == settledUnreadable || res.unread:
 		level = slog.LevelWarn
 	}
-	// Requests refused before their labels were read are not "unlabelled".
-	labelsRead := res.request.Tenant != ""
+	rec := recordOf(res, time.Since(start)) // the counters get exactly what the log says
+	defer s.countSafely(rec)
 	// Only checked labels are logged. Never the path, headers or error texts:
 	// they could hold a key or part of a prompt.
 	s.log.LogAttrs(context.Background(), level, "request",
-		slog.String("reason", res.reason),
-		slog.Int("status", res.status),
-		slog.Int64("time_ms", time.Since(start).Milliseconds()),
-		slog.Int64("wait_ms", res.waited.Milliseconds()),
+		slog.String("reason", rec.Reason),
+		slog.Int("status", rec.Status),
+		slog.Int64("time_ms", rec.TimeMs),
+		slog.Int64("wait_ms", rec.WaitMs),
 		slog.Int64("wait_for_place_ms", res.blocked.Place.Milliseconds()),
 		slog.Int64("wait_for_tokens_ms", res.blocked.Tokens.Milliseconds()),
 		slog.Int64("wait_for_pause_ms", res.blocked.Pause.Milliseconds()),
 		slog.Int64("wait_for_breaker_ms", res.blocked.Breaker.Milliseconds()),
-		slog.Int("tokens_reserved", res.reserved),
-		slog.Int("tokens_used", res.used),
-		slog.String("reservation", res.settled),
+		slog.Int("tokens_reserved", rec.Reserved),
+		slog.Int("tokens_used", rec.Used),
+		slog.String("reservation", rec.Reservation),
 		slog.Bool("usage_cut", res.usageCut),
 		slog.Int64("provider_pause_ms", res.pause.Milliseconds()),
 		slog.String("turn", string(res.turn)),
 		slog.Bool("pushed_out", res.pushedOut),
-		slog.String("tenant", res.request.Tenant),
-		slog.String("priority", string(res.request.Priority)),
-		slog.Bool("no_priority_label", labelsRead && !res.request.Labelled),
+		slog.String("tenant", rec.Tenant),
+		slog.String("priority", rec.Priority),
+		slog.Bool("no_priority_label", rec.NoLabel),
 		slog.String("run_id", res.request.RunID),
 		slog.String("run_limit", string(res.runState.Limit)),
 		slog.Int("run_calls", res.runState.Calls),
@@ -232,20 +245,22 @@ func (s *Server) logResult(res *result, start time.Time) {
 		slog.Int("max_tokens_added", res.addedLimit),
 		slog.Int64("deadline_ms", res.request.Deadline.Milliseconds()),
 		slog.String("provider_call", res.call),
-		slog.Int("provider_status", res.providerStatus),
-		slog.Bool("error_in_200", res.errorIn200),
+		slog.Int("provider_status", rec.CallStatus),
+		slog.Int64("provider_ms", rec.CallMs),
+		slog.Bool("error_in_200", rec.ErrorIn200),
 		slog.Int("error_code_in_200", res.errorCode),
-		slog.String("connection_failure", res.failure),
+		slog.String("connection_failure", rec.Failure),
 		slog.Bool("connection_reused", res.reused),
 		slog.Int64("connection_idle_ms", res.idle.Milliseconds()),
-		slog.Bool("repeat", res.repeat),
-		slog.Int("tries", res.tries),
-		slog.String("second_try", res.second),
-		slog.Int("first_status", res.firstStatus),
-		slog.Int("first_error_code_in_200", res.firstErrorCode),
-		slog.String("first_connection_failure", res.firstFailure),
+		slog.Bool("repeat", rec.Repeat),
+		slog.Int("tries", rec.Tries),
+		slog.String("second_try", rec.SecondTry),
+		slog.Int("first_status", rec.FirstStatus),
+		slog.Int64("first_provider_ms", rec.FirstMs),
+		slog.Int("first_error_code_in_200", rec.FirstCode),
+		slog.String("first_connection_failure", rec.FirstFailure),
 		slog.Int64("retry_wait_ms", res.retryWait.Milliseconds()),
-		slog.Bool("reply_cut_off", res.cutOff),
+		slog.Bool("reply_cut_off", rec.CutOff),
 		slog.String("crashed_at", res.crashedAt),
 	)
 }
@@ -368,7 +383,9 @@ func (s *Server) waitAndCall(r *http.Request, body []byte, res *result, getPlace
 	res.turn, res.blocked = ticket.Turn(), ticket.Blocked()
 	res.call = "crashed" // replaced below, unless the call crashes
 	var no *refusal
+	sending := time.Now()
 	got, no, res.call = s.call(r, body, res)
+	res.took = time.Since(sending)
 	if got != nil {
 		res.providerStatus = got.status
 		res.errorIn200, res.errorCode = got.errorIn200, got.errorCode

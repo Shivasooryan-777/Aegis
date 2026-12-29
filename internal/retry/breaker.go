@@ -103,6 +103,15 @@ func (b *Breaker) State(now time.Time) State {
 	return b.state
 }
 
+// Peek is State for someone who only looks: it says what State would say, and
+// changes nothing.
+func (b *Breaker) Peek(now time.Time) State {
+	if b.state == Open && now.Sub(b.opened) >= b.set.OpenFor {
+		return Testing
+	}
+	return b.state
+}
+
 // MayStart tells whether a call may start now. If not, wait is when that could
 // change by itself.
 func (b *Breaker) MayStart(now time.Time) (ok bool, wait time.Duration) {

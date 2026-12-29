@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/Shivasooryan-777/Aegis/internal/config"
+	"github.com/Shivasooryan-777/Aegis/internal/metrics"
 	"github.com/Shivasooryan-777/Aegis/internal/proxy"
 )
 
@@ -81,6 +82,10 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, grace time.Du
 	if refill, tooLong := cfg.DebtOutlastsChat(); tooLong {
 		log.Warn("after many estimates that are too low, live chat could wait longer than its deadline: refilling the token stock from its lowest level takes too long",
 			"refill", refill.String(), "interactive_deadline", time.Duration(cfg.Deadlines.Interactive).String())
+	}
+	if n := proxy.TenantsWithoutRow(cfg); n > 0 {
+		log.Warn("the metrics name only the first tenants in alphabetical order and count the others together as (other)",
+			"named", metrics.MostTenants, "together", n)
 	}
 	log.LogAttrs(ctx, slog.LevelInfo, "aegis started", append(settingsForLog(cfg),
 		slog.String("address", listener.Addr().String()), slog.Int64("memory_limit_mib", debug.SetMemoryLimit(-1)>>20))...)

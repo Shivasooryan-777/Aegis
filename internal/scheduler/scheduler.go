@@ -161,6 +161,7 @@ type Scheduler struct {
 	stopped   bool
 	inUse     int                // places held by granted and running tickets
 	lowInUse  int                // of those, held by agents and batch
+	running   [classes]int       // the same places by class; only Snapshot reads it
 	lines     [classes][]*Ticket // in order of arrival
 	tenants   [classes][]string  // those with a request in line; the first is next
 	memory    memory
@@ -386,6 +387,7 @@ func (s *Scheduler) forgetTurn(t *Ticket) {
 
 func (s *Scheduler) free(t *Ticket) {
 	s.inUse--
+	s.running[t.Class]--
 	if t.Class != Interactive {
 		s.lowInUse--
 	}
@@ -695,6 +697,7 @@ func (s *Scheduler) grant(t *Ticket, turn Turn, now time.Time) {
 	t.blocked = Blocked{Place: s.blocked.Place - t.blocked.Place, Tokens: s.blocked.Tokens - t.blocked.Tokens,
 		Pause: s.blocked.Pause - t.blocked.Pause, Breaker: s.blocked.Breaker - t.blocked.Breaker}
 	s.inUse++
+	s.running[t.Class]++
 	if s.set.Breaker != nil {
 		t.call = s.set.Breaker.Start(now)
 	}

@@ -135,6 +135,7 @@ func (s *Server) tryAgain(r *http.Request, body []byte, res *result, wait time.D
 
 	before := res.try
 	res.firstStatus, res.firstErrorCode, res.firstFailure = before.providerStatus, before.errorCode, before.failure
+	res.firstTook = before.took
 	res.try = try{call: "not_sent"}
 	res.pass = pass
 	if res.request.RunID != "" && s.reserveRun(res) != nil {

@@ -36,6 +36,11 @@ type job struct {
 	Settings string // AEGIS's settings file; empty means AEGIS is not used
 	Provider []string
 	Traffic  []string // for the load generator
+
+	// Only for the plan in metrics.go.
+	Old   bool // use the published program, which has no metrics
+	Watch bool // read the pages during the run
+	Shots bool // say when to take a screenshot
 }
 
 func newJob(name, kind string, seed uint64, part string) job {
