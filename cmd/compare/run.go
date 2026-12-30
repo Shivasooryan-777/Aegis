@@ -63,6 +63,7 @@ type runRecord struct {
 	Program   string            `json:"aegis_program,omitempty"`         // if it is not the usual one
 	Pages     *pageCheck        `json:"metrics_page,omitempty"`
 	Cap       *capPart          `json:"plain_cap,omitempty"` // it stood in AEGIS's place
+	Battery   *batteryCheck     `json:"power_during_the_run,omitempty"`
 	loadedFor string            // the file name, when read back
 }
 
@@ -79,6 +80,8 @@ type runner struct {
 	old            func() []string // programs that are still running
 	env            []string
 	more           []string // programs of this plan beside the usual ones
+	lookAtPower    func() power
+	everyLook      time.Duration // between two looks at the power
 
 	// Only for the plan in metrics.go.
 	every      time.Duration // between two looks at the pages
@@ -92,7 +95,8 @@ func newRunner(print io.Writer) *runner {
 	})
 	return &runner{bin: "bin", scenarios: "scenarios", out: filepath.Join("results", "comparison"), raw: filepath.Join(".cache", "compare"),
 		aegis: "127.0.0.1:8080", provider: "127.0.0.1:8090", laptop: "Asus TUF A15", print: print, pause: pauseBetween, settle: time.Second,
-		old: stillRunning, env: env, every: 3 * time.Second, leastLooks: 30, openPage: 20 * time.Second}
+		old: stillRunning, env: env, every: 3 * time.Second, leastLooks: 30, openPage: 20 * time.Second,
+		lookAtPower: systemPower, everyLook: time.Second}
 }
 
 // stillRunning asks Windows for its list of programs.
@@ -370,7 +374,11 @@ func (r *runner) do(ctx context.Context, j job, again, try bool, earlier []runRe
 	if rec.Before, err = r.readPower(); err != nil {
 		return err
 	}
-	if err := checkPower(rec.Before, try); err != nil {
+	allowed := func(p power) error { return checkPower(p, try) }
+	if j.Battery {
+		allowed = checkBattery
+	}
+	if err := allowed(rec.Before); err != nil {
 		return err
 	}
 	if rec.Hashes, err = r.hashes(j); err != nil {
@@ -378,6 +386,14 @@ func (r *runner) do(ctx context.Context, j job, again, try bool, earlier []runRe
 	}
 	if err := r.beforeStart(ctx, rec, earlier); err != nil {
 		return err
+	}
+	if j.Battery { // the pause may have taken a minute, so look again
+		if rec.Before, err = r.readPower(); err != nil {
+			return err
+		}
+		if err := allowed(rec.Before); err != nil {
+			return err
+		}
 	}
 	raw := filepath.Join(r.raw, strings.TrimSuffix(fileFor(j.Name, again), ".json"))
 	if try {
@@ -425,9 +441,12 @@ func (r *runner) do(ctx context.Context, j job, again, try bool, earlier []runRe
 	}
 	rec.Problems = []string{}
 
-	stopWatching := r.beside(ctx, j)
+	stopWatching, stopBattery := r.beside(ctx, j), r.watchBattery(j)
 	sendErr := r.sendTraffic(ctx, j, &rec)
-	rec.Pages = stopWatching()
+	rec.Pages, rec.Battery = stopWatching(), stopBattery()
+	if rec.Battery != nil {
+		rec.Problems = append(rec.Problems, rec.Battery.problems()...)
+	}
 	add := func(bad bool, text string) {
 		if bad {
 			rec.Problems = append(rec.Problems, text)

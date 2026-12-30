@@ -53,7 +53,10 @@ func capJob(kind string, seed uint64) job {
 	}
 	j := newJob(fmt.Sprintf("seed%d-%s", seed, name), kind, seed, "")
 	j.Cap = kind == kindCap || kind == kindChatFirst
-	j.Note = "plain cap session: " + j.Name
+	// The load generator refuses "comparison" on battery. A "full-trial" sends the
+	// same frozen load at full length and differs in the label and that rule alone.
+	j.Battery, j.Traffic[1] = true, "full-trial"
+	j.Note = "plain cap session, on battery: " + j.Name
 	if j.Cap { // the load generator writes "through: AEGIS" for any proxy
 		j.Note += ", through cmd/plaincap and not through AEGIS"
 	}
@@ -80,6 +83,7 @@ func capTry() job {
 	j := capJob(kindCap, trialSeed)
 	j.Name = "try-plain-cap"
 	j.Traffic[1] = "trial" // lasts 10 s
+	j.Battery = false      // a try is no result, so the usual rule for tries is enough
 	return j
 }
 

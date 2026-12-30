@@ -37,8 +37,9 @@ func init() {
 
 func capRunner(t *testing.T, mode string) *runner {
 	t.Helper()
-	r := fakeRunner(t, mode, 1, charger)
+	r := fakeRunner(t, mode, 1, onBattery)
 	r.more = []string{plaincap}
+	setPower(r, onBattery)
 	from, to := "aegis", plaincap
 	if runtime.GOOS == "windows" {
 		from, to = from+".exe", to+".exe"
@@ -65,7 +66,8 @@ func TestCapPlan(t *testing.T) {
 			t.Errorf("%s: note %q", j.Name, j.Note)
 		}
 		// Exactly the traffic of the published comparison.
-		if like := newJob("", j.Kind, j.Seed, ""); !slices.Equal(j.Traffic, like.Traffic) || !slices.Equal(j.Provider, like.Provider) || j.Traffic[1] != "comparison" {
+		like := newJob("", j.Kind, j.Seed, "")
+		if !slices.Equal(j.Traffic[2:], like.Traffic[2:]) || !slices.Equal(j.Provider, like.Provider) || j.Traffic[1] != "full-trial" || !j.Battery {
 			t.Errorf("%s: %v %v", j.Name, j.Traffic, j.Provider)
 		}
 	}
@@ -75,7 +77,7 @@ func TestCapPlan(t *testing.T) {
 	if !reflect.DeepEqual(names, want) {
 		t.Errorf("the order is %v", names)
 	}
-	if j := capTry(); j.Seed != trialSeed || j.Traffic[1] != "trial" || !j.Cap || j.Kind != kindCap {
+	if j := capTry(); j.Seed != trialSeed || j.Traffic[1] != "trial" || j.Battery || !j.Cap || j.Kind != kindCap {
 		t.Errorf("the try is %+v", j)
 	}
 	r := newCapRunner(&bytes.Buffer{})

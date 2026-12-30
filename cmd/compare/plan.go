@@ -45,6 +45,8 @@ type job struct {
 	// Only for the plan in plaincap.go.
 	Cap  bool   // the plain cap stands where AEGIS stands in the other runs
 	Note string // for the load generator's file, instead of the usual note
+
+	Battery bool // the rule in battery.go instead of "plugged in only"
 }
 
 // proxied says whether the traffic goes through AEGIS or the plain cap.
