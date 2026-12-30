@@ -1,0 +1,65 @@
+{
+ "name": "seed301-chat-first",
+ "kind": "chat-first",
+ "seed": 301,
+ "repeat_of_a_run_that_was_not_valid": false,
+ "started": "2026-12-30T13:45:01.919318Z",
+ "ended": "2026-12-30T13:47:03.1242887Z",
+ "valid": true,
+ "problems": [],
+ "aegis_ended_by_itself": false,
+ "sha256": {
+  "aegis": "c3b2f23248734b3d8de27fa3bbacc5e733bf296b8c520f2181b684bce1598ece",
+  "loadgen": "d3a518dc08b54eb6384ca1f26391aa8d65ef1786e817edc046714ab5ef49204f",
+  "mockprovider": "1c54471a2eeebf78ffdb2f2e2d806640ec123513600eb4b8046cd844c70d48da",
+  "plaincap": "6349147b22208a46ed3a5e6f0e04a1427fef3f4d3fc14a93d3886e210b96e785",
+  "scenario": "86dd5ab91258a3bc852a7021aaef92c00506010020677509cc839628633f6715"
+ },
+ "power_before": {
+  "plugged_in": "no",
+  "charge_percent": 65,
+  "battery_saver": false
+ },
+ "power_after": {
+  "plugged_in": "no",
+  "charge_percent": 64,
+  "battery_saver": false
+ },
+ "result_file": "20261230-134702-full-trial-all-seed301.json",
+ "provider_off_its_rules": {
+  "answers": 313,
+  "least_ms": 0.13,
+  "most_ms": 14.49
+ },
+ "calls_while_the_provider_failed": 176,
+ "plain_cap": {
+  "start_up_log": {
+   "address": "127.0.0.1:8080",
+   "chat_first": true,
+   "level": "INFO",
+   "max_calls_at_once": 7,
+   "msg": "plaincap starts",
+   "time": "2026-12-30T19:15:01.8325866+05:30"
+  },
+  "calls": {
+   "logged_by_the_plain_cap": 472,
+   "counted_by_provider": 472,
+   "logged_but_not_counted": 0
+  },
+  "requests": 502,
+  "waited_for_a_place": {
+   "requests": 494,
+   "seconds": 3519.404
+  },
+  "reasons": {
+   "client_left": 44,
+   "forwarded": 458
+  }
+ },
+ "power_during_the_run": {
+  "looks": 122,
+  "on_battery": 122,
+  "battery_saver_on": 0,
+  "lowest_charge_percent": 64
+ }
+}
