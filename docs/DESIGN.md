@@ -1,6 +1,6 @@
 # AEGIS: Design
 
-AEGIS is a small traffic controller that sits between an AI application and its LLM provider. This document describes how it will work, before any code is written. The targets it must meet are in [TARGETS.md](TARGETS.md).
+AEGIS is a small traffic controller that sits between an AI application and its LLM provider. This design was written on 2026-12-23, before any code, and updated while AEGIS was built and measured. The targets it must meet are in [TARGETS.md](TARGETS.md).
 
 Numbers marked *(start)* are starting values for settings. They get tuned later, and results report the values used.
 
@@ -61,6 +61,10 @@ A package is a folder of Go code with one job. The four that make decisions (`sc
 | `internal/hiresclock` | A fine-grained clock for the test tools, comparable between programs | none | Be used for AEGIS's decisions |
 | `cmd/mockprovider` | The simulated provider | `Provider`, `Scenario` | Share decision code with AEGIS, or a mistake could hide itself |
 | `cmd/loadgen` | Send test traffic and write results | `Workload`, `Result` | Go past 5,000 attempts, 50 connections or 2 minutes |
+| `cmd/compare` | Make the runs of the reports in `results/`, one at a time, and turn them into tables | `runner`, `runRecord` (one run) | Repeat a valid run, or go on with a program that has changed since the first run |
+| `cmd/realcheck` | Send a few requests to a real provider and record the answers | `checker`, `provider` | Send more than 20 calls in a run, or save a key |
+| `cmd/plaincap` | A plain cap on calls, for the test in `results/PLAINCAP.md` | `proxy`, `line` | Become a part of AEGIS |
+| `cmd/demo` | Start the simulated provider and AEGIS and show the difference | `program`, `load` | Be used as a measurement |
 
 AEGIS holds no provider key. It passes on the `Authorization` header it receives and does not store or log it.
 
@@ -113,7 +117,7 @@ AEGIS must never read `X-Mock-*` headers. The test tools use them, and AEGIS mus
 
 - The measured figures are memory still in use after a clean-up. The calculated ones also allow for short-lived copies and more headers.
 - **Between two tries** a request keeps its body and the provider's first answer, because the app gets that answer if there is no second try. AEGIS lets go of it when the second try has its turn. At most 20 requests are in this state.
-- **All lines full is now 523 MiB calculated, slightly above the soft limit of 512 MiB,** and 416 MiB scaled up from the measurement. Before Phase 4, Session 2 it was 423 and 336 MiB. It needs the largest bodies everywhere and failed answers of 2 MiB. Real error answers are small.
+- **All lines full is now 523 MiB calculated, slightly above the soft limit of 512 MiB,** and 416 MiB scaled up from the measurement. Before 2026-12-25 it was 423 and 336 MiB. It needs the largest bodies everywhere and failed answers of 2 MiB. Real error answers are small.
 - **The extreme case is about 748 MiB calculated, 585 MiB scaled up from the measurement** (before: 670 and 524): 253 apps that all refuse to read a full-size answer within the same 10 s, and 20 requests between their tries. Both figures are above 512 MiB.
 - **AEGIS sets itself a memory limit of 512 MiB,** unless `GOMEMLIMIT` is set. It is a soft limit: above it Go cleans up more often and gets slower, but does not stop. The extreme case can go over it.
 - Not counted: open connections that are not sending a request, and requests with thousands of tiny headers.
@@ -157,7 +161,7 @@ The log says why each request went next: `turn` is `overdue`, `chat` or `share`.
 ### 3.3 Cap on answers in progress
 
 - One setting caps the provider calls running at once *(start: 7)*. Another keeps some of those places for chat *(start: 3)*.
-- **Why 3.** It was 4 until Phase 3, Session 3. The value was chosen with one trial of each setting, both with seed 101, and a rule fixed before the runs: use 3 if its run is valid, chat p95 is at most 1.5 times that of chat alone (2.927 s), no chat is refused outside the bad period and batch gets a higher share than with 4. The result was a chat p95 of 2.258 s and a batch share of 70.2%, against 2.099 s and 50.4% with 4. Seed 101 is not used for the final comparison.
+- **Why 3.** It was 4 until 2026-12-24. The value was chosen with one trial of each setting, both with seed 101, and a rule fixed before the runs: use 3 if its run is valid, chat p95 is at most 1.5 times that of chat alone (2.927 s), no chat is refused outside the bad period and batch gets a higher share than with 4. The result was a chat p95 of 2.258 s and a batch share of 70.2%, against 2.099 s and 50.4% with 4. Seed 101 is not used for the final comparison.
 - The kept places must be fewer than the cap, or AEGIS refuses to start: agents and batch need at least one.
 - Chat can use every place. Agents and batch together can use the places not kept for chat. Overdue work may take any free place.
 - After a cancellation, AEGIS frees the place once it has closed the connection. The provider may notice a moment later, so it may briefly count 8 calls with a cap of 7.
@@ -216,7 +220,7 @@ Each reservation is settled once, together with giving back the place. Trying it
 - **Lowest level:** 20 s of refill *(start)*, which is -38,000 tokens. It is never less deep than one full tank.
 - **One call** can add at most one full tank of debt *(start)*, 9,500 tokens. So one absurd figure costs about 5 s.
 - **Why 20 s.** Nothing starts while the tank is below zero, not even chat, and chat's deadline is 30 s. AEGIS warns at start-up if refilling from the lowest level takes as long as the interactive deadline or longer.
-- **Before Phase 4 the lowest level was one full tank (-9,500), which hid debt.** The table shows the most tokens in one minute, with 7 calls always busy and real sizes up to 10,000 tokens. The provider allows at most 130,000 (120,000 and 10,000 saved up). The figures come from the real budget code with a hand-moved clock. The pause after a provider 429 is left out, so they are the worst case.
+- **Before 2026-12-24 the lowest level was one full tank (-9,500), which hid debt.** The table shows the most tokens in one minute, with 7 calls always busy and real sizes up to 10,000 tokens. The provider allows at most 130,000 (120,000 and 10,000 saved up). The figures come from the real budget code with a hand-moved clock. The pause after a provider 429 is left out, so they are the worst case.
 
 | Real use, times the estimate | -9,500 (before) | 20 s (chosen) | 30 s |
 |---|---|---|---|
@@ -281,7 +285,7 @@ A run is recognised by its tenant and `X-Aegis-Run-Id` together. Each run has a 
 | Answered, with usage | Counts | Replaced by the real usage |
 | Sent, but cancelled, timed out, dropped, without usage, or a crash after sending | Counts | Kept in full |
 
-Each reservation is settled once, before the agent gets its reply. A retry by AEGIS (Phase 4, Session 2) will settle the first try and then ask the guard for one more call in the same way. If that is refused, the app gets the provider's failed answer.
+Each reservation is settled once, before the agent gets its reply. Before AEGIS sends a second try (section 3.7), it settles the first one and asks the guard for one more call in the same way. If that is refused, the app gets the provider's failed answer.
 
 **Final or temporary**
 
@@ -426,7 +430,7 @@ A repeat that is allowed but then never sent, for example because the queue is f
 
 | Variant | Second try and limit on repeats | Breaker | `retry_limit` for agents |
 |---|---|---|---|
-| Today | Off | Off | Never sent |
+| Before these features | Off | Off | Never sent |
 | A | On | On | Final |
 | B | On | On, with 0 to 3 s of chance added to `Retry-After` | Final |
 | C | On | Off | Final |
@@ -438,7 +442,7 @@ A repeat that is allowed but then never sent, for example because the queue is f
 
 Each cell shows seeds 100 to 159, then 200 to 259. Ranges are lowest / middle / highest.
 
-| | Today | A | D |
+| | Before | A | D |
 |---|---|---|---|
 | Seeds that miss target 1 | 0, 0 | 7, 4 | 0, 0 |
 | Target 2 | 0, 0 | 8, 9 | 0, 0 |
@@ -481,7 +485,7 @@ With one provider there is nowhere else to go, so an open breaker always refuses
 
 ### 3.8 Metrics and the status page
 
-Built in Phase 5, Session 2. `results/METRICS.md` has the measured cost.
+Built on 2026-12-28. `results/METRICS.md` has the measured cost.
 
 - **Three addresses on the same port, for reading only:** `/metrics` (Prometheus text format), `/status` (a page for people) and `/status/data` (the numbers for that page). The page needs no internet, refreshes every 3 s and stops while its tab is hidden.
 - **One source.** When a request has ended, AEGIS makes one record. The log line and the counters both come from that record, so they cannot disagree. Each request is counted once, however it ended.
@@ -542,7 +546,7 @@ Cancellation is on by default. A setting turns it off, which target 3's comparis
 
 ## 5. Labels and integration guide
 
-This section becomes part of the README.
+The README has a short version of this section.
 
 1. Change the app's base URL to `http://127.0.0.1:8080/v1`. Nothing else is required.
 2. **Batch jobs must be labelled** with `X-Aegis-Priority: batch`. Without a label they are treated like live chat and can slow down real users.
@@ -581,7 +585,7 @@ The result depends on four things:
 
 So 14.5 s is an estimate for the normal case, not a guarantee.
 
-**Tested in Phase 3, Session 2, with a stand-in for the token budget.** The real scheduler ran with a hand-moved clock, a tank that starts empty and refills at 1,900 a second, the simulated provider's answer times and chat that never stops. Each figure is the longest gap between finished batch requests in 210 runs of 5 minutes. "Before" is without the early turn, with the same random seeds.
+**Tested on 2026-12-24 with a stand-in for the token budget.** The real scheduler ran with a hand-moved clock, a tank that starts empty and refills at 1,900 a second, the simulated provider's answer times and chat that never stops. Each figure is the longest gap between finished batch requests in 210 runs of 5 minutes. "Before" is without the early turn, with the same random seeds.
 
 | Case | Batch requests at a time | Before | With the early turn |
 |---|---|---|---|
@@ -596,9 +600,9 @@ So 14.5 s is an estimate for the normal case, not a guarantee.
 | Every other batch client leaves, agents 5,500 | 1 | 22.47 s | **17.19 s** |
 | The same | 26 | 15.79 s | 13.01 s |
 
-**Tested again in Phase 3, Session 3, with the real budget.** Same seeds. The stand-in kept every reservation in full. The real budget has the 9,500 limit and corrects each estimate, so chat and batch get tokens back. With the stand-in, the new code gives exactly the figures above.
+**Tested again later that day with the real budget.** Same seeds. The stand-in kept every reservation in full. The real budget has the 9,500 limit and corrects each estimate, so chat and batch get tokens back. With the stand-in, the new code gives exactly the figures above.
 
-| Case | Batch requests at a time | Session 2 | Real budget | Chat waited, p95: Session 2 / real budget |
+| Case | Batch requests at a time | Stand-in | Real budget | Chat waited, p95: stand-in / real budget |
 |---|---|---|---|---|
 | Agent requests of 700 tokens | 1 | 10.94 s | 10.94 s | 4.72 / 3.81 s |
 | The same | 26 | 10.65 s | 10.65 s | 4.93 / 3.86 s |
@@ -627,9 +631,9 @@ So 14.5 s is an estimate for the normal case, not a guarantee.
 - **Breaker off, the default:** 0.03 / 0.44 / 2.19 s with seeds 100 to 159, and 0.01 / 0.44 / 4.11 s with seeds 200 to 259 (lowest / middle / highest).
 - **Only with the breaker switched on:** by hand, at most 3 s for the open breaker, plus two chat tests of about 2 s each, makes about 7 s. In the simulation with seeds 100 to 159 the breaker closed 1.8 to 7.3 s after the bad period, and chat recovered after 0.06 / 3.99 / 7.55 s. With seeds 200 to 259 it was 0.04 / 3.86 / 9.16 s.
 
-These are estimates. The tests decide.
+These are estimates. What was measured since then is in `results/COMPARISON.md`.
 
-**What the limit on repeats and the breaker cost and save.** Simulated in Phase 4, Session 2: the real AEGIS code and the frozen load, with a played provider and fake time, seeds 100 to 159. **These are not results of a real run.** For seed 101, "before" gives the 41 answered and 17 failed chat requests of the real trial. Each cell shows lowest / middle / highest, then seed 101.
+**What the limit on repeats and the breaker cost and save.** Simulated on 2026-12-25: the real AEGIS code and the frozen load, with a played provider and fake time, seeds 100 to 159. **These are not results of a real run.** For seed 101, "before" gives the 41 answered and 17 failed chat requests of the real trial. Each cell shows lowest / middle / highest, then seed 101.
 
 | | Before | Limit on repeats, no breaker | Both |
 |---|---|---|---|
@@ -646,16 +650,16 @@ These are estimates. The tests decide.
 
 ## 7. How each target is tested
 
-| Target | Test | Built in |
+| Target | Test | Built or measured on |
 |---|---|---|
-| 1. Chat stays fast | Main scenario, 3 seeds: chat alone, all traffic without AEGIS, all traffic with AEGIS. Timed from each request's scheduled arrival | Baseline: Phase 2, Session 3. Comparison: Phase 4, Session 3 |
+| 1. Chat stays fast | Main scenario, 3 seeds: chat alone, all traffic without AEGIS, all traffic with AEGIS. Timed from each request's scheduled arrival | Baseline: 2026-12-24. Comparison: 2026-12-27 |
 | 2. Chat not turned away | Same runs. Count 429, 503 and 504 for chat outside the reported bad period | Same |
-| 3. Cancelled within 1 s | Same traffic with cancellation on and off inside AEGIS. Compare the leaving time with the provider's stop time. Small test: a client that leaves the queue is never sent | Phase 3, Session 3 |
-| 4. Agent budget | Main scenario for calls. Separate test with 4 calls at once and input estimates that are too low, for tokens | Phase 4, Session 1 |
-| 5. Loop detection | Table of conversations: grown messages, reordered arguments, 4 repeats then a change, same tool with new arguments. Then the main scenario | Phase 4, Session 1 |
-| 6. Retries | The provider counts request IDs it has seen before. Also reports breaker refusals and recovery time | Phase 4, Session 2 |
-| 7. Added delay | Light traffic, short and long conversations, timed with the Windows high-resolution counter | Phase 4, Session 3. Again with the metrics: Phase 5, Session 2 |
-| 8. Batch progress | Main scenario: the provider's token counts and batch finishing times | Phase 4, Session 3 |
+| 3. Cancelled within 1 s | Same traffic with cancellation on and off inside AEGIS. Compare the leaving time with the provider's stop time. Small test: a client that leaves the queue is never sent | 2026-12-24 |
+| 4. Agent budget | Main scenario for calls. Separate test with 4 calls at once and input estimates that are too low, for tokens | 2026-12-24 |
+| 5. Loop detection | Table of conversations: grown messages, reordered arguments, 4 repeats then a change, same tool with new arguments. Then the main scenario | 2026-12-24 |
+| 6. Retries | The provider counts request IDs it has seen before. Also reports breaker refusals and recovery time | 2026-12-25 |
+| 7. Added delay | Light traffic, short and long conversations, timed with the Windows high-resolution counter | 2026-12-27. Again with the metrics: 2026-12-29 |
+| 8. Batch progress | Main scenario: the provider's token counts and batch finishing times | 2026-12-27 |
 
 Each decision package also has small tests with a hand-moved clock. The examples in section 3 become test cases. Three more are needed:
 
@@ -714,11 +718,11 @@ Each decision package also has small tests with a hand-moved clock. The examples
 - An agent that repeats a pair of calls is not caught by the loop check, also when both are in one message.
 - One AEGIS process. Budgets and queues are kept in memory and are lost on restart.
 - `POST /v1/chat/completions` is the one supported call. Others get 404, except the pages of section 3.8.
-- **Delay with the metrics and the two fixes of Phase 5, Session 1:** p95 of 1.615 to 4.088 ms, against 1.618 to 2.295 ms published for the version before. The highest is much closer to the limit of 5 ms. The test cannot tell the metrics from the fixes, and the cause was not found.
+- **Delay with the metrics and the two fixes of 2026-12-28:** p95 of 1.615 to 4.088 ms, against 1.618 to 2.295 ms published for the version before. The highest is much closer to the limit of 5 ms. The test cannot tell the metrics from the fixes, and the cause was not found.
 - **No page read met a request at the same moment in that test,** so what it does to such a request was not measured.
 - The counters are kept in memory and begin at zero when AEGIS starts.
 - Anyone who can use this computer can open the pages. There is no password.
-- No streaming for now.
+- No streaming. Answers arrive in one piece (section 9, decision 5).
 - One provider at a time, with no switching to a second.
 - Labels are trusted. An app can call itself `interactive`.
 - Retries that an app does not mark cannot be recognised, so the 10% limit does not cover them.
@@ -732,7 +736,7 @@ Agreed on 2026-12-23.
 2. A new user message resets the loop count, as a setting.
 3. The tenant can be named in the base URL.
 4. Retries sent by apps count towards the 10% limit when they are marked.
-5. Streaming requests are refused with a clear reason. This is decided again after Phase 4.
+5. Streaming requests are refused with a clear reason. Decided again on 2027-01-01: streaming stays out and is a known limit. Answers arrive in one piece, and adding it would need new design and new measurements.
 6. The simulated provider charges tokens up front and returns the unused part.
 
 Agreed on 2026-12-26, after the simulations in section 3.7.

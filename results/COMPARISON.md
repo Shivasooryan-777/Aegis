@@ -1,5 +1,7 @@
 # Before and after: what AEGIS changes
 
+**Note of 2027-01-01.** Later reports add to this one. [PLAINCAP.md](PLAINCAP.md): a cap on calls without "chat first" makes chat slower than no cap at all. [PROVIDERS.md](../docs/PROVIDERS.md): a small check with real providers. [METRICS.md](METRICS.md): the delay that the later version adds.
+
 Measured on 2026-12-27 on one laptop, against a **simulated** LLM provider. The targets were agreed on 2026-12-23, before AEGIS had any controls (`docs/TARGETS.md`).
 
 ## 1. Summary

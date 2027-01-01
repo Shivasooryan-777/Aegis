@@ -444,7 +444,7 @@ func TestReadAll(t *testing.T) {
 	}
 }
 
-// checkBodyByCopying is the check as it was before Phase 3. It is the measure
+// checkBodyByCopying is the check as it was before 2026-12-24. It is the measure
 // of what must be accepted.
 func checkBodyByCopying(body []byte) error {
 	var in struct {

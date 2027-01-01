@@ -92,7 +92,7 @@ Client time minus the time the provider measured for itself, as in `COMPARISON.m
 
 **What this test cannot show**
 
-- **It cannot separate the metrics from the two fixes of Session 1** (errors inside a 200, and the reason why a connection failed). The new version has all three and the old one has none, so every difference belongs to them together.
+- **It cannot separate the metrics from the two fixes of 2026-12-28** (errors inside a 200, and the reason why a connection failed). The new version has all three and the old one has none, so every difference belongs to them together.
 - **It cannot show what happens when a read meets a request** (section 1).
 - Six new parts and two old ones on one laptop and one evening are few.
 

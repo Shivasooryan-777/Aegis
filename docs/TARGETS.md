@@ -1,5 +1,7 @@
 # AEGIS: Targets
 
+**Note of 2027-01-01.** The text below is as planned, before the results. In the end 22 runs were made instead of 12: the 12 planned ones, 3 with the circuit breaker on and 7 parts of the delay test. [COMPARISON.md](../results/COMPARISON.md) has the outcome: 7 of 8 targets met, and target 4 for calls but not for tokens.
+
 Agreed on 2026-12-23. AEGIS is a small traffic controller that sits between an AI application and its LLM provider. This document records what it must achieve, how that is measured, and the test it is measured in.
 
 ## 1. Free-tier limits
@@ -205,7 +207,7 @@ That is 12 runs, about 24 minutes. The delay test (target 7) and a token-budget 
 
 **Rules**
 
-- The load is tuned in Phase 2, before AEGIS has any controls, until the run without AEGIS misses its targets. Then it is frozen.
+- The load is tuned before AEGIS has any controls, until the run without AEGIS misses its targets. Then it is frozen.
 - A run may send at most 5,000 requests. Every attempt counts, including rejected ones and retries. The load generator stops at the cap, and a run that reaches it is marked incomplete and not used as a result.
 - Retries sent by AEGIS itself are counted by the simulated provider and reported.
 
@@ -233,7 +235,7 @@ The load generator refuses to start a baseline or comparison run with any other 
 
 "Largest request" is the input plus 100 tokens reserved for the answer.
 
-**The healthy agents peak just under a known weak spot.** By hand, the design may miss the 15 s part of target 8 when agent requests grow above about 1,650 tokens. This load stays just below that, so passing here does not show that larger agent requests are safe. Those are tested separately in Phase 3, Session 2.
+**The healthy agents peak just under a known weak spot.** By hand, the design may miss the 15 s part of target 8 when agent requests grow above about 1,650 tokens. This load stays just below that, so passing here does not show that larger agent requests are safe. Those are tested separately, when the priority rules are built.
 
 **Planned tokens a second at full speed** (seeds 1, 2, 3 and 101): chat 765 to 837, the two healthy agents together 475 to 476. Of the provider's 2,000, that leaves clear room for batch. Without AEGIS, the looping agent alone would use 789 to 839 at full speed, so a slow chat without AEGIS cannot be blamed on batch alone.
 

@@ -13,7 +13,7 @@ import (
 
 var saved = filepath.Join("..", "..", "results", "runs")
 
-// The figures in docs/PROGRESS.md for the saved runs with seed 101.
+// The figures noted in December 2026 for the saved runs with seed 101.
 func TestKnownFigures(t *testing.T) {
 	var out bytes.Buffer
 	if err := checkKnown(&out, saved); err != nil {

@@ -270,7 +270,7 @@ func TestReal429(t *testing.T) {
 
 // An error inside a 200 has the effects of the same error with its own status:
 // here the pause of a 429, and its tokens come back. The app gets the 200 as it
-// is. Changed in Phase 5: AEGIS took such an answer for a success before.
+// is. Changed on 2026-12-28: AEGIS took such an answer for a success before.
 func TestErrorInsideA200CountsAsThatError(t *testing.T) {
 	const body = `{"error":{"code":429,"message":"SECRET"},"user_id":"SECRET"}`
 	calls := make(chan bool, 5)

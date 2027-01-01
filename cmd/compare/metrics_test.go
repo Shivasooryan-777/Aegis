@@ -310,7 +310,7 @@ func TestMetricsTables(t *testing.T) {
 		}
 	}
 	text := write(1.3, 1.7, "")
-	for _, want := range []string{"| 2.503 s | no valid run |", "| 1.283x |", "| 7.0% |", "| 67.4% |", "| 5.088 s |"} { // the figures in docs/PROGRESS.md
+	for _, want := range []string{"| 2.503 s | no valid run |", "| 1.283x |", "| 7.0% |", "| 67.4% |", "| 5.088 s |"} { // the figures of the trial of 2026-12-26
 		if !strings.Contains(text, want) {
 			t.Errorf("%q is missing in\n%s", want, text)
 		}

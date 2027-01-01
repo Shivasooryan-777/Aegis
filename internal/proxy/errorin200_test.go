@@ -215,7 +215,7 @@ func TestErrorIn200WithoutClient(t *testing.T) {
 	}
 }
 
-// Through real connections, with the log line that docs/PROGRESS.md shows.
+// Through real connections. Run it with -v to see the log line.
 func TestErrorIn200Log(t *testing.T) {
 	p := provider(t, func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, `{"error":{"code":502,"message":"SECRET"}}`)

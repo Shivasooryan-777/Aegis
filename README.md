@@ -34,11 +34,11 @@ The top two rows leave out the outage and the 10 seconds after it. The last row 
 
 Targets were fixed before AEGIS could control anything: **7 of 8 targets met, and target 4 for calls but not for tokens.** Target 4 says that an agent stays within its budget. Providers count text in tokens, short pieces of words. If AEGIS badly underestimates an agent's input, the agent can pass its token budget by up to 2.93 times its largest request (from a separate test, not from these runs).
 
-These results and their conditions are in [COMPARISON.md](results/COMPARISON.md). They were measured with an earlier version. Since then, AEGIS also notices errors that a provider hides in a "successful" answer, logs why a connection failed, and has a status page. The version in this repo adds a delay of 1.6 to 4.1 ms at p95 ([METRICS.md](results/METRICS.md)).
+These results and their conditions are in [COMPARISON.md](results/COMPARISON.md). They were measured with an earlier version. Since then, AEGIS also notices errors that a provider hides in a "successful" answer, logs why a connection failed, and has a status page. Version 0.1.0 adds a delay of 1.6 to 4.1 ms at p95 ([METRICS.md](results/METRICS.md)).
 
 ## Would a simple limit do?
 
-Partly. A second test put AEGIS next to "chat first", a simple program with two rules: at most 7 calls at once, and waiting chat goes ahead. It used the version in this repo, the same simulated provider and three new repetitions, on battery.
+Partly. A second test put AEGIS next to "chat first", a simple program with two rules: at most 7 calls at once, and waiting chat goes ahead. It used version 0.1.0, the same simulated provider and three new repetitions, on battery.
 
 | | Chat first | AEGIS |
 |---|---|---|
@@ -97,7 +97,7 @@ Every decision is logged with its reason, never with the text or the key. More: 
 
 ## Use it with your app
 
-1. Start AEGIS: `go run ./cmd/aegis -config my-settings.json`. Without a settings file, it expects the simulated provider.
+1. Start AEGIS: `go run ./cmd/aegis -config my-settings.json`. Without a settings file, it expects the simulated provider. [aegis.example.json](aegis.example.json) lists all settings with their defaults, and one example tenant.
 2. Change the app's base URL to `http://127.0.0.1:8080/v1`.
 3. **Label batch jobs.** Without a label they are treated like live chat.
 4. Let each agent send one run ID for all calls of a run.
@@ -198,3 +198,5 @@ To repeat the measurement you need Windows, mains power, about an hour, and a co
 | `scenarios/` | The test traffic and settings files |
 | `results/` | Reports and saved runs, also [before AEGIS had any controls](results/BASELINE.md) |
 | `docs/` | Design, targets, evidence and real providers |
+
+AEGIS is under the [MIT License](LICENSE).

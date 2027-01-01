@@ -9,8 +9,8 @@ import (
 // The power rule of the plain cap runs: on battery, battery saver off, and at
 // least 40% at the start of each run, repeats included.
 //
-// The user decided this on 2026-12-30, before the first of these runs, because
-// they preferred not to charge the laptop. The published comparison and the
+// This was decided on 2026-12-30, before the first of these runs, because the
+// laptop was not to be charged then. The published comparison and the
 // metrics runs keep their own rule: plugged in only (checkPower).
 const leastCharge = 40 // percent
 
